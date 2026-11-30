@@ -6,7 +6,7 @@
 [extension]
 id = "desktop"
 name = "Desktop"
-version = "0.1.1"
+version = "0.1.2"
 publisher = "aurelio"
 summary = "Agents operate this machine's apps with agent-desktop: read a window's accessibility tree, then click, type and press."
 node = ">=0.5.0"
