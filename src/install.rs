@@ -15,14 +15,14 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use sha2::{Digest, Sha256};
 
-pub const VERSION: &str = "1.0.2";
+pub const VERSION: &str = "1.4.1";
 
-/// Each platform's archive and its sha256, from the v1.0.2 release.
+/// Each platform's archive and its sha256, from the v1.4.1 release.
 const BUILDS: [(&str, &str); 4] = [
-    ("aarch64-apple-darwin", "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19"),
-    ("x86_64-apple-darwin", "8edda6df17eafc042395502a823dbb8415bc8ac14835a6731e4d8becc9cb4121"),
-    ("x86_64-unknown-linux-gnu", "ad661b7a3fd8f990a769243f4889a240ca0e2c8dab3ef5bddd6019086c71e0b4"),
-    ("aarch64-unknown-linux-gnu", "864cb782e0afc8bf0df19622016b24bdbd1a83fc7749f784ee82aa49a7f845eb"),
+    ("aarch64-apple-darwin", "2954c39e95c9091092f3a7422be3c996cb272022dcc4e1bbe4ebb2263f61c038"),
+    ("x86_64-apple-darwin", "d8d0b4705f353ac666c4ce775c72d2d196c16d63514aa75a36b6a903b9f77710"),
+    ("x86_64-unknown-linux-gnu", "c23fe4e4bcc59dc3775482a623c73c7984c62b2f8dd0ffdec0a92e6bebff6605"),
+    ("aarch64-unknown-linux-gnu", "f249f9fe0ed4018eca51803b10d59a97daf9187c18c86d6b7d395b39f7dadc06"),
 ];
 
 pub const RELEASES: &str = "https://github.com/vercel-labs/agent-desktop/releases/download";
@@ -179,7 +179,7 @@ mod tests {
         }
         assert_eq!(target_for("windows", "x86_64"), None);
         assert!(target().is_some());
-        assert_eq!(archive_name("x86_64-unknown-linux-gnu"), "agent-desktop-v1.0.2-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(archive_name("x86_64-unknown-linux-gnu"), "agent-desktop-v1.4.1-x86_64-unknown-linux-gnu.tar.gz");
     }
 
     #[test]
@@ -193,7 +193,7 @@ mod tests {
             ("nested/agent-desktop", b"not at the top"),
         ]);
         let cli = install_archive(state.path(), &a, "a.tar.gz", &sum(&a)).unwrap();
-        assert_eq!(cli, state.path().join("agent-desktop/1.0.2/agent-desktop"));
+        assert_eq!(cli, state.path().join("agent-desktop/1.4.1/agent-desktop"));
         assert_eq!(std::fs::read(&cli).unwrap(), b"#!/bin/sh\n");
         assert_eq!(std::fs::read(cli.with_file_name("agent-desktop-macos-helper")).unwrap(), b"helper");
         assert!(!cli.with_file_name("README.md").exists());
