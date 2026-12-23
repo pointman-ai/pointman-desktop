@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ pub struct Call<'a> {
     pub unset: &'a [&'a str],
     pub cwd: &'a Path,
     pub timeout: Duration,
+    /// Its output closes with its answer, and it goes on for a moment after: that's not waited for.
+    pub ahead: bool,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,11 @@ pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
         }
         // its output closing says it's ending, so it's seen at once; the wait is how often a cancel is looked for
         if out.closed_by(Instant::now() + Duration::from_millis(20)) {
+            if call.ahead && out.has_some() && err.closed_by(Instant::now()) {
+                let left = call.timeout;
+                thread::spawn(move || see_off(child, left));
+                break None;
+            }
             thread::sleep(Duration::from_millis(1));
         }
     };
@@ -80,6 +87,19 @@ pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
     ran.stdout = out.take(grace);
     ran.stderr = err.take(grace);
     Ok(ran)
+}
+
+/// Waits for a CLI that has answered already, and stops it if it's still there after `left`.
+fn see_off(mut child: Child, left: Duration) {
+    let by = Instant::now() + left;
+    while Instant::now() < by {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// How long output may keep coming after the CLI has ended, before what's there is taken.
@@ -127,6 +147,10 @@ impl Pipe {
         let state = state.lock().unwrap_or_else(|e| e.into_inner());
         let left = by.saturating_duration_since(Instant::now());
         bell.wait_timeout_while(state, left, |s| !s.closed).unwrap_or_else(|e| e.into_inner()).0.closed
+    }
+
+    fn has_some(&self) -> bool {
+        !self.read.0.lock().unwrap_or_else(|e| e.into_inner()).bytes.is_empty()
     }
 
     /// What it has: once the pipe closes, or at `by`, whichever is first.
@@ -362,10 +386,47 @@ mod tests {
             unset: &[],
             cwd: Path::new("/"),
             timeout: Duration::from_secs(10),
+            ahead: false,
         };
         let ran = run(&call, &|| false).unwrap();
         assert_eq!((ran.code, ran.stdout.as_slice()), (Some(0), b"hi\n".as_slice()));
         assert!(!ran.timed_out && !ran.cancelled);
+    }
+
+    /// One that answers, closes its output and works on for a second.
+    #[cfg(unix)]
+    fn lingers(ahead: bool, script: &str) -> (Ran, Duration) {
+        let argv = ["-c", script].map(String::from);
+        let call = Call {
+            bin: Path::new("/bin/sh"),
+            argv: &argv,
+            env: &[],
+            unset: &[],
+            cwd: Path::new("/"),
+            timeout: Duration::from_secs(10),
+            ahead,
+        };
+        let at = Instant::now();
+        (run(&call, &|| false).unwrap(), at.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_ahead_of_the_end_isnt_waited_past() {
+        let script = "echo hi; exec >/dev/null 2>&1; sleep 1";
+        let (ran, took) = lingers(true, script);
+        assert_eq!(ran.stdout, b"hi\n");
+        assert!(took < Duration::from_millis(900), "{took:?}");
+        let (ran, took) = lingers(false, script);
+        assert_eq!((ran.code, ran.stdout.as_slice()), (Some(0), b"hi\n".as_slice()));
+        assert!(took >= Duration::from_secs(1), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_that_ends_with_no_answer_says_how_it_ended() {
+        let (ran, _) = lingers(true, "exec >/dev/null 2>&1; exit 3");
+        assert_eq!(ran.code, Some(3));
     }
 
     #[test]

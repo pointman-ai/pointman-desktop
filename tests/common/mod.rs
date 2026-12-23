@@ -26,7 +26,7 @@ here=$(dirname "$0")
 session=""; prev=""; words=""
 for a in "$@"; do
   if [ "$prev" = "--session" ]; then session="$a"; fi
-  case "$a" in --session|--agent-id) ;; *) if [ "$prev" != "--session" ] && [ "$prev" != "--agent-id" ]; then words="$words $a"; fi;; esac
+  case "$a" in --session|--agent-id|--answer-first) ;; *) if [ "$prev" != "--session" ] && [ "$prev" != "--agent-id" ]; then words="$words $a"; fi;; esac
   prev="$a"
 done
 set -- $words
@@ -56,11 +56,13 @@ case "$1" in
         rows="$rows,{\"role\":\"row\",\"name\":\"$r\",\"children\":[{\"role\":\"button\",\"name\":\"Delete\",\"ref_id\":\"@l$n:e$((e += 1))\"}]}"
       done
       printf '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"People"},"snapshot_id":"l%s","tree":{"role":"window","children":[%s]}}}\n' "$n" "${rows#,}"
-    elif [ -f "$here/clicked" ]; then echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s2","ref_count":4,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s2:e1"},{"role":"button","name":"Forward","ref_id":"@s2:e2"}]}}}'
+    elif [ -f "$here/clicked" ] && ! rm "$here/late" 2>/dev/null; then echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s2","ref_count":4,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s2:e1"},{"role":"button","name":"Forward","ref_id":"@s2:e2"}]}}}'
     else echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s1","ref_count":3,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s1:e1"}]}}}'; fi;;
   big) printf '{"ok":true,"command":"snapshot","version":"2.5","data":{"pad":"%s"}}\n' "$(head -c 700000 /dev/zero | tr '\0' 'x')";;
   list-windows) echo '{"ok":true,"command":"list-windows","version":"2.5","data":[{"id":"w-1","title":"Downloads","accessible":true}]}';;
-  click) touch "$here/clicked"; echo '{"ok":true,"command":"click","version":"2.5","data":{"disposition":{"delivery":"delivered","retry":"unsafe"}}}';;
+  click)
+    touch "$here/clicked"; effect=""; [ -f "$here/late" ] && effect='"effect":"not_observed",'
+    printf '{"ok":true,"command":"click","version":"2.5","data":{%s"disposition":{"delivery":"delivered","retry":"unsafe"}}}\n' "$effect";;
   screenshot)
     if [ -n "$4" ]; then printf 'PNGFILE' > "$4"; echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"path":"x"}}'
     else echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"data":"iVBORw0KGgo=","format":"png","width":2,"height":2}}'; fi;;
@@ -120,6 +122,11 @@ impl Fake {
         std::fs::write(self.dir.path().join("list"), rows).unwrap();
     }
 
+    /// The next click's effect shows only at the second look after it.
+    pub fn late(&self) {
+        std::fs::write(self.dir.path().join("late"), "").unwrap();
+    }
+
     /// macOS hasn't given the node Accessibility.
     pub fn deny(&self) {
         std::fs::write(self.dir.path().join("denied"), "").unwrap();
@@ -147,7 +154,7 @@ impl FakeCall {
                 skip = true;
                 continue;
             }
-            if a == "--headed" {
+            if a == "--headed" || a == "--answer-first" {
                 continue;
             }
             return a.clone();
