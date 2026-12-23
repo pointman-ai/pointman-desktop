@@ -13,13 +13,14 @@ One Rust binary, `bin/desktop`, built for each platform with the
 
 ## agent-desktop itself
 
-The extension doesn't use npm or Homebrew. It installs one pinned agent-desktop release into its state folder
+The extension doesn't use npm or Homebrew. It installs one pinned release of
+[our fork](https://github.com/pointman-ai/agent-desktop) of agent-desktop into its state folder
 (`agent-desktop/<version>/`): the executable with its platform helper beside it, from
 `agent-desktop-v<version>-<target>.tar.gz` on agent-desktop's GitHub releases. Before unpacking, it checks the
 archive against a sha256 that `src/install.rs` carries.
 
 - **Where the hashes come from:** the release's own `checksums.txt`. Each archive's build provenance was checked
-  first with `gh attestation verify <archive> --repo vercel-labs/agent-desktop`.
+  first with `gh attestation verify <archive> --repo pointman-ai/agent-desktop`.
 - **A new version** is one change to `src/install.rs`: `VERSION` and all four hashes.
 - **On startup:** the extension installs it in the background, so the first call doesn't wait.
 

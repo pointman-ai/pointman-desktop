@@ -1,11 +1,11 @@
-//! agent-desktop on a machine: one pinned release of github.com/vercel-labs/agent-desktop for this platform
+//! agent-desktop on a machine: one pinned release of github.com/pointman-ai/agent-desktop for this platform
 //! (`agent-desktop-v<VERSION>-<target>.tar.gz`), checked against the sha256 this file carries, and only its
 //! executable and its platform helper taken out, side by side, into `<state>/agent-desktop/<VERSION>/`. No npm, no
 //! Homebrew, no sudo, nothing outside that folder.
 //!
 //! The hashes are the release's own `checksums.txt`, each archive's build provenance checked first with
-//! `gh attestation verify <archive> --repo vercel-labs/agent-desktop` (built by its release.yml). A new version is a
-//! change to this file: VERSION and all four hashes together.
+//! `gh attestation verify <archive> --repo pointman-ai/agent-desktop` (built by its release
+//! workflow). A new version is a change to this file: VERSION and all four hashes together.
 
 use std::fs;
 use std::io::Read;
@@ -15,17 +15,17 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use sha2::{Digest, Sha256};
 
-pub const VERSION: &str = "1.4.1";
+pub const VERSION: &str = "1.4.1-pointman.2";
 
-/// Each platform's archive and its sha256, from the v1.4.1 release.
+/// Each platform's archive and its sha256, from the v1.4.1-pointman.2 release.
 const BUILDS: [(&str, &str); 4] = [
-    ("aarch64-apple-darwin", "2954c39e95c9091092f3a7422be3c996cb272022dcc4e1bbe4ebb2263f61c038"),
-    ("x86_64-apple-darwin", "d8d0b4705f353ac666c4ce775c72d2d196c16d63514aa75a36b6a903b9f77710"),
-    ("x86_64-unknown-linux-gnu", "c23fe4e4bcc59dc3775482a623c73c7984c62b2f8dd0ffdec0a92e6bebff6605"),
-    ("aarch64-unknown-linux-gnu", "f249f9fe0ed4018eca51803b10d59a97daf9187c18c86d6b7d395b39f7dadc06"),
+    ("aarch64-apple-darwin", "32b07d276af5041df4bad30bd94bba10e5325e62eef1f4ec11c0b8589d658d69"),
+    ("x86_64-apple-darwin", "7a9035f8e3d06c60ac83c7bfdc68c98776a677310a0460ca5095063097476f8e"),
+    ("x86_64-unknown-linux-gnu", "bc2a79c51cd57279186eb55cddea5b7de45b5d93694f24fc51ed49ad87d14108"),
+    ("aarch64-unknown-linux-gnu", "f0c96a290a553a87a69b3ba0ebc57f20498774167aaa43a65c632f665fb13f8a"),
 ];
 
-pub const RELEASES: &str = "https://github.com/vercel-labs/agent-desktop/releases/download";
+pub const RELEASES: &str = "https://github.com/pointman-ai/agent-desktop/releases/download";
 
 /// The files an archive may give: the CLI and its helper, which must sit beside it.
 const FILES: [&str; 3] = ["agent-desktop", "agent-desktop-macos-helper", "agent-desktop-linux-clipboard-owner"];
@@ -179,7 +179,10 @@ mod tests {
         }
         assert_eq!(target_for("windows", "x86_64"), None);
         assert!(target().is_some());
-        assert_eq!(archive_name("x86_64-unknown-linux-gnu"), "agent-desktop-v1.4.1-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(
+            archive_name("x86_64-unknown-linux-gnu"),
+            "agent-desktop-v1.4.1-pointman.2-x86_64-unknown-linux-gnu.tar.gz"
+        );
     }
 
     #[test]
@@ -193,7 +196,7 @@ mod tests {
             ("nested/agent-desktop", b"not at the top"),
         ]);
         let cli = install_archive(state.path(), &a, "a.tar.gz", &sum(&a)).unwrap();
-        assert_eq!(cli, state.path().join("agent-desktop/1.4.1/agent-desktop"));
+        assert_eq!(cli, state.path().join("agent-desktop/1.4.1-pointman.2/agent-desktop"));
         assert_eq!(std::fs::read(&cli).unwrap(), b"#!/bin/sh\n");
         assert_eq!(std::fs::read(cli.with_file_name("agent-desktop-macos-helper")).unwrap(), b"helper");
         assert!(!cli.with_file_name("README.md").exists());
