@@ -44,7 +44,6 @@ fn a_step_answers_in_its_text() {
     let look = step(json!(["snapshot", "--app", "Finder"]));
     assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
-    assert_eq!(step(json!(["click", "@s1:e1"]))["text"], "click, delivered");
     let e = step(json!(["nonsense"]));
     assert_eq!((&e["ok"], &e["error"]["code"]), (&json!(false), &json!("INVALID_ARGS")));
     assert_eq!(e["error"]["disposition"]["retry"], "safe");
@@ -55,6 +54,31 @@ fn a_step_answers_in_its_text() {
     assert!(shot.result["text"].as_str().unwrap().contains("posted as screenshot-1.png"), "{}", shot.result);
     let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
     assert!(e.contains("Physical input is off on testbox"), "{e}");
+}
+
+#[test]
+fn an_action_answers_what_it_changed() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| {
+        let r = node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+        r["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(step(json!(["press", "escape", "--app", "Finder"])).lines().count(), 1, "nothing seen yet: no look");
+    step(json!(["snapshot", "--app", "Finder"]));
+    assert_eq!(
+        step(json!(["click", "@s1:e1"])),
+        "click, delivered\nChanged (older refs still work for the rest). Finder, Downloads (w-1). Refs: @s2:e1 for e1.\n\
+         + e2 button Forward"
+    );
+    let last = fake.calls_of("snapshot").pop().unwrap();
+    assert!(last.args.ends_with(&["--window-id".into(), "w-1".into()]), "{:?}", last.args);
+    let looks = fake.calls_of("snapshot").len();
+    assert!(step(json!(["click", "@s1:e1"])).contains("\nNothing changed. Finder"));
+    assert_eq!(fake.calls_of("snapshot").len(), looks + 3, "it waits a little for something to change");
+    assert_eq!(fake.calls_of("click").len(), 2, "and never acts twice");
+    step(json!(["list-apps"]));
+    assert_eq!(fake.calls_of("snapshot").len(), looks + 3, "only an action is followed by a look");
 }
 
 #[test]

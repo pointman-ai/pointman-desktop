@@ -41,7 +41,7 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 | Kind | Params | What |
 |---|---|---|
 | `desktop.run` | `args`, `agent?`, `doing?`, `headed?`, `timeout?` | `agent-desktop <args>` on this machine; its JSON envelope back, with `text` (a line about it) and `machine` |
-| `desktop.step` | the same, `max?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). Agents on this machine have it as the `desktop_run` tool, answered in the same call |
+| `desktop.step` | the same, `max?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 
 - **Errors are answers.** agent-desktop's `error` (`STALE_REF`, `APP_NOT_FOUND`…) comes back as the result, for the

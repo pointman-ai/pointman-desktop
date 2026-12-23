@@ -48,9 +48,11 @@ case "$1" in
       *) echo '{"ok":true,"command":"session","version":"2.5","data":{}}';;
     esac;;
   cursor-overlay) echo '{"ok":true,"command":"cursor-overlay","version":"2.5","data":{"cursor_overlay":{"enabled":true}}}';;
-  snapshot) echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s1","ref_count":3,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s1:e1"}]}}}';;
+  snapshot)
+    if [ -f "$here/clicked" ]; then echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s2","ref_count":4,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s2:e1"},{"role":"button","name":"Forward","ref_id":"@s2:e2"}]}}}'
+    else echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s1","ref_count":3,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s1:e1"}]}}}'; fi;;
   big) printf '{"ok":true,"command":"snapshot","version":"2.5","data":{"pad":"%s"}}\n' "$(head -c 700000 /dev/zero | tr '\0' 'x')";;
-  click) echo '{"ok":true,"command":"click","version":"2.5","data":{"disposition":{"delivery":"delivered","retry":"unsafe"}}}';;
+  click) touch "$here/clicked"; echo '{"ok":true,"command":"click","version":"2.5","data":{"disposition":{"delivery":"delivered","retry":"unsafe"}}}';;
   screenshot)
     if [ -n "$4" ]; then printf 'PNGFILE' > "$4"; echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"path":"x"}}'
     else echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"data":"iVBORw0KGgo=","format":"png","width":2,"height":2}}'; fi;;
