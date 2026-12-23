@@ -6,7 +6,7 @@
 [extension]
 id = "desktop"
 name = "Desktop"
-version = "0.1.5"
+version = "0.1.6"
 publisher = "aurelio"
 summary = "Agents operate this machine's apps with agent-desktop: read a window's accessibility tree, then click, type and press."
 node = ">=0.5.0"
@@ -41,7 +41,7 @@ description = "On macOS, draw each agent's own cursor, labelled with its name, w
 [[commands]]
 kind = "desktop.run"
 title = "Run agent-desktop (args, agent, doing?, headed?)"
-params = { type = "object", properties = { args = { type = "array", items = { type = "string" }, description = "The words after `agent-desktop`: [\"snapshot\", \"--app\", \"Finder\", \"-i\", \"--compact\"], then [\"click\", \"@s8f3k2p9:e8\"]" }, agent = { type = "string", description = "Your handle (patchbay): your own cursor on this screen is labelled with it" }, doing = { type = "string", description = "What you're doing, in up to 5 words, beside your cursor" }, headed = { type = "boolean", default = false, description = "Physical input: moves the pointer and types into the focused window. Only when the person allows it" }, timeout = { type = "integer", minimum = 1, maximum = 600, default = 60, description = "Seconds before it's stopped" } }, required = ["args"], additionalProperties = false }
+params = { type = "object", properties = { args = { type = "array", items = { type = "string" }, description = "The words after `agent-desktop`: [\"snapshot\", \"--app\", \"TextEdit\", \"-i\", \"--compact\"], then [\"click\", \"@s8f3k2p9:e8\"]" }, agent = { type = "string", description = "Your handle (patchbay): your own cursor on this screen is labelled with it" }, doing = { type = "string", description = "What you're doing, in up to 5 words, beside your cursor" }, headed = { type = "boolean", default = false, description = "Physical input: moves the pointer and types into the focused window. Only when the person allows it" }, timeout = { type = "integer", minimum = 1, maximum = 600, default = 60, description = "Seconds before it's stopped" } }, required = ["args"], additionalProperties = false }
 cancellable = true
 outputs = ["image", "document"]
 slash = "run"
@@ -50,7 +50,7 @@ summary = "Any agent-desktop command on this machine: snapshot an app, act on a 
 [[commands]]
 kind = "desktop.step"
 title = "One step, answered as short text (args, agent, doing?)"
-params = { type = "object", properties = { args = { type = "array", items = { type = "string" }, description = "The words after `agent-desktop`: [\"snapshot\", \"--app\", \"Finder\"], then [\"click\", \"@s8f3k2p9:e8\"]" }, agent = { type = "string", description = "Your handle (patchbay): your own cursor on this screen is labelled with it" }, doing = { type = "string", description = "What you're doing, in up to 5 words, beside your cursor" }, headed = { type = "boolean", default = false, description = "Physical input: moves the pointer and types into the focused window. Only when the person allows it" }, timeout = { type = "integer", minimum = 1, maximum = 600, default = 60, description = "Seconds before it's stopped" }, max = { type = "integer", minimum = 500, maximum = 90000, default = 3600, description = "The answer's length in characters: longer ones are folded" } }, required = ["args"], additionalProperties = false }
+params = { type = "object", properties = { args = { type = "array", items = { type = "string" }, description = "The words after `agent-desktop`: [\"snapshot\", \"--app\", \"TextEdit\"], then [\"click\", \"@s8f3k2p9:e8\"]" }, agent = { type = "string", description = "Your handle (patchbay): your own cursor on this screen is labelled with it" }, doing = { type = "string", description = "What you're doing, in up to 5 words, beside your cursor" }, headed = { type = "boolean", default = false, description = "Physical input: moves the pointer and types into the focused window. Only when the person allows it" }, timeout = { type = "integer", minimum = 1, maximum = 600, default = 60, description = "Seconds before it's stopped" }, max = { type = "integer", minimum = 500, maximum = 90000, default = 3600, description = "The answer's length in characters: longer ones are folded" } }, required = ["args"], additionalProperties = false }
 cancellable = true
 outputs = ["image", "document"]
 slash = "step"

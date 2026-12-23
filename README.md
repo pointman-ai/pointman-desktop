@@ -66,6 +66,15 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
   (`wl-copy`, owning a clipboard it set) isn't waited for.
 
+## Finder is off (macOS), for now
+
+Reading a big folder through accessibility makes Finder build every row of it, which can take tens of gigabytes. Until
+that's fixed in agent-desktop, `src/finder.rs` refuses a call that could read Finder with `FINDER_OFF`, before anything
+is run: by its name, bundle id or path, a window's id, a ref from any snapshot, or a command in a `batch`. A command
+that names no app works in the one in front, which may be Finder, so `snapshot`, `find`, `press`, `wait` and the like
+need `--app`, `--window-id` or a ref. To know whose a window id is, it runs `list-windows`, which reads an app's
+windows but not what's in them. `list-apps` and `list-windows` still name Finder.
+
 ## Sessions and cursors (macOS)
 
 Every call shares one agent-desktop session on the machine, started with `--cursor --multi-agent --no-trace`. Each
@@ -102,8 +111,7 @@ except `cargo test -- --ignored`, which downloads the pinned release and runs it
 `clippy` and the tests on macOS and Ubuntu.
 
 `cargo test --test bench -- --ignored --nocapture` times everyday tasks with the real agent-desktop on this Mac, step
-by step, with the bytes each answer takes. It opens a TextEdit document and a Finder window of its own, and closes
-them. `BENCH_BINARY=<main's>,<yours>` compares builds under the same load (more in `tests/bench.rs`).
+by step, with the bytes each answer takes. It opens a TextEdit document of its own, and closes it. `BENCH_BINARY=<main's>,<yours>` compares builds under the same load (more in `tests/bench.rs`).
 
 A release is a tag that's extension.toml's version: `.github/workflows/release.yml` builds the four platforms and
 attaches them.

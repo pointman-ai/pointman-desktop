@@ -617,9 +617,9 @@ fn the_command_pauses_and_resumes() {
     ];
     let node = with_claude(&fake, &replies.each_ref().map(String::as_str));
     let run = |p: Value| node.run("desktop.operate", p);
-    let r = run(json!({"goal": "Go back", "app": "Finder", "agent": "a"})).unwrap().result;
+    let r = run(json!({"goal": "Go back", "app": "TextEdit", "agent": "a"})).unwrap().result;
     assert_eq!((&r["state"], &r["approve"]["name"]), (&json!("needs_approval"), &json!("Forward")), "{r}");
-    assert_eq!((&r["approve"]["app"], &r["approve"]["again"]), (&json!("Finder"), &Value::Null));
+    assert_eq!((&r["approve"]["app"], &r["approve"]["again"]), (&json!("TextEdit"), &Value::Null));
     assert!(fake.calls_of("clear").is_empty());
     let id = r["resume"].as_str().unwrap().to_string();
     assert!(r["text"].as_str().unwrap().contains(&id), "a tool's agent sees only the text");
@@ -638,7 +638,7 @@ fn no_sign_in_is_said_plainly() {
     let fake = Fake::new();
     let out = json!({"type": "result", "is_error": true, "result": "Not logged in · Please run /login"}).to_string();
     let node = with_claude(&fake, &[&out]);
-    let ask = json!({"goal": "x", "app": "Finder"});
+    let ask = json!({"goal": "x", "app": "TextEdit"});
     let e = node.run("desktop.operate", ask.clone()).unwrap_err().to_string();
     assert!(e.contains("isn't signed in on this machine"), "{e}");
     let node = with_claude(&fake, &[]);

@@ -15,7 +15,7 @@ use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
-use desktop::{gate, install, outline, session};
+use desktop::{finder, gate, install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
 use pointman_extension::v1::health::part::State;
@@ -230,7 +230,7 @@ impl Ext {
 
 fn strings(v: &Value, name: &str) -> anyhow::Result<Vec<String>> {
     let Some(list) = v.as_array() else {
-        bail!("{name} is the words after `agent-desktop`, as a list: [\"snapshot\", \"--app\", \"Finder\", \"-i\"]")
+        bail!("{name} is the words after `agent-desktop`, as a list: [\"snapshot\", \"--app\", \"TextEdit\", \"-i\"]")
     };
     list.iter()
         .map(|a| a.as_str().map(String::from).context(format!("{name} has something that isn't a word")))
@@ -249,7 +249,7 @@ struct Asked {
 fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     let args = strings(&job.params["args"], "args")?;
     if args.is_empty() {
-        bail!("args is empty: the words after `agent-desktop`, [\"snapshot\", \"--app\", \"Finder\", \"-i\"]");
+        bail!("args is empty: the words after `agent-desktop`, [\"snapshot\", \"--app\", \"TextEdit\", \"-i\"]");
     }
     let headed = job.params["headed"].as_bool().unwrap_or(false);
     if (headed || args.iter().any(|a| a == "--headed")) && !x.setting("headed", false) {
@@ -263,6 +263,20 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     let label = cli::label(&agent, job.params["doing"].as_str());
     let timeout = Duration::from_secs(job.params["timeout"].as_u64().unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT));
     Ok(Asked { args, headed, agent, label, timeout })
+}
+
+/// What to answer instead when a call could read Finder, off on macOS for now (`finder`): asked before anything is run
+/// but `list-windows`, which says whose a window is.
+fn finder_off(x: &Ext, args: &[String]) -> anyhow::Result<Option<Value>> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let home = x.home()?;
+    let of_window = |id: &str| {
+        let list = x.cli().and_then(|bin| x.quick(&bin, &home, &["list-windows"])).ok()?;
+        finder::app_of_window(&list, id)
+    };
+    Ok(finder::refusal(args, &|r| finder::app_of_ref(&home, r), &of_window))
 }
 
 /// One agent-desktop command in the shared session, as the agent's cursor: its envelope.
@@ -330,6 +344,11 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
 /// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
 fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let asked = asked(x, job)?;
+    if let Some(mut refused) = finder_off(x, &asked.args)? {
+        refused["text"] = Value::String(cli::summary(&refused));
+        refused["machine"] = Value::String(x.h.machine());
+        return Ok(refused);
+    }
     lock(&x.looks).acting(&asked.agent, &asked.args);
     let (mut answer, shot) = call_and_post(x, job, &asked)?;
     // a ref from here may be used in a step
@@ -357,7 +376,11 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
     let mut asked = asked(x, job)?;
-    let env = match newest_refs(x, job, &mut asked)? {
+    let refused = match finder_off(x, &asked.args)? {
+        Some(refused) => Some(refused),
+        None => newest_refs(x, job, &mut asked)?,
+    };
+    let env = match refused {
         Some(refused) => refused,
         None => {
             lock(&x.looks).acting(&asked.agent, &asked.args);
@@ -524,6 +547,9 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             said("app").context("app is missing: the one app to work in")?.to_string(),
         ),
     };
+    if cfg!(target_os = "macos") && finder::is(&app) {
+        bail!("{}, so nothing was done. {}.", finder::OFF, finder::INSTEAD);
+    }
     let allow = gate::Allow::list(&p["allow"])?;
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
     // started first, so it's warm by the time the window is read

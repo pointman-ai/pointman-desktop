@@ -8,8 +8,8 @@
 //! snapshot of each of these open apps, read only ("Slack,System Settings"). The board's own part (create_job, the
 //! node, a picture's upload) isn't here: the node's log has it, as `command N (desktop.run) done in`.
 //!
-//! It acts only on a TextEdit document and a Finder window it opens on a temp folder, and closes both. It skips
-//! the menu while TextEdit has another window: File > Save goes to whichever document is in front.
+//! It acts only on a TextEdit document it opens from a temp folder, and closes it. It skips the menu while
+//! TextEdit has another window: File > Save goes to whichever document is in front.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -127,7 +127,6 @@ fn everyday_tasks() {
     let doc = dir.path().join("bench.rtf");
     std::fs::write(&doc, r"{\rtf1\ansi bench\par}").unwrap();
     let text = open(&benches[0].node, "TextEdit", &doc);
-    let folder = open(&benches[0].node, "Finder", dir.path());
 
     for _ in 0..runs {
         for b in &mut benches {
@@ -153,9 +152,6 @@ fn everyday_tasks() {
                     b.step("click menu item", &["click", &save]);
                 });
             }
-            b.task("read a folder", |b| {
-                b.look("Finder", &folder, &["cell", "textfield", "statictext", "image", "row", "button"], "");
-            });
             b.task("take a picture", |b| {
                 b.step("screenshot", &["screenshot", "--app", "TextEdit", "--window-id", &text]);
             });
@@ -166,10 +162,8 @@ fn everyday_tasks() {
             }
         }
     }
-    for (app, window) in [("TextEdit", &text), ("Finder", &folder)] {
-        let close = benches[0].look(app, window, &["button"], "close");
-        benches[0].step("close", &["click", &close]);
-    }
+    let close = benches[0].look("TextEdit", &text, &["button"], "close");
+    benches[0].step("close", &["click", &close]);
 
     println!("{:24} {:>8} {:>8} {:>8} {:>8}", "step", "first ms", "p50 ms", "max ms", "bytes");
     let line = |name: &str, all: &[f64], bytes: Option<usize>| {

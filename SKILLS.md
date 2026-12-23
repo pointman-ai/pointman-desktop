@@ -9,12 +9,16 @@ The `desktop` extension runs [agent-desktop](https://github.com/vercel-labs/agen
 has it. **One step is one call:** you act, and the same answer says what changed.
 
 - **On your own machine:** the `desktop_run` tool, answered at once.
-  `desktop_run(args=["snapshot", "--app", "Finder"], agent="<your handle>", doing="finding the render")`
+  `desktop_run(args=["snapshot", "--app", "TextEdit"], agent="<your handle>", doing="reading the notes")`
 - **On another machine:** the same step as a job, then `get_job` for its answer.
   `create_job(kind="desktop.step", machine="mac-m4", params={"extension": {"args": [...], "agent": "<your handle>"}})`
 
 `list_nodes` shows which machines run it. `desktop.status` gives a machine's version and what it lets agents do.
 `desktop.run` takes the same `args` and answers agent-desktop's own JSON: only for a field the short text leaves out.
+
+**Finder is off on macOS, for now:** reading it can use up the Mac's memory. Use the shell for files (`ls`, `find`, `cp`,
+`mv`, `open`). A call that could read Finder answers `FINDER_OFF`, with nothing done. **Always name the app, window or
+ref:** a `snapshot`, `find`, `press` or `wait` without one works in whichever app is in front, so it's refused too.
 
 ## When a person wants to watch, open the screen pane first
 
@@ -38,10 +42,10 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 1. **Look once:** `["snapshot", "--app", "<App>"]`. You get a line an element, and how to write its ref:
 
    ```
-   Finder, Downloads (w-12). Refs: @s8f3k2p9:e1 for e1.
+   TextEdit, Notes.rtf (w-12). Refs: @s8f3k2p9:e1 for e1.
    toolbar
-    e1 button Back [disabled]
-   e8 textfield Search
+    e1 checkbox bold
+   e8 textfield = Lunch at 1
    ```
 2. **Act on a ref:** `["click", "@s8f3k2p9:e8"]`, `["type", "<ref>", "text"]`, `["set-value", "<ref>", "text"]`,
    `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
@@ -88,8 +92,6 @@ should be true at the end; click yourself when you need to see each step.
   When it has `again`, put those words first in your question: it was done before, or may have been, and a second yes may buy or send twice.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
 - **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
-- **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't
-  open. Ask it what a folder holds, not to select, open or change anything there.
 - It refuses password fields, and presses no keys.
 - **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
   or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
@@ -124,7 +126,7 @@ should be true at the end; click yourself when you need to see each step.
 | Needs | Accessibility for the node: `desktop.status` and health say if it's missing | AT-SPI, the accessibility bus, on in the desktop session |
 | Works | everything in the guide | `list-apps`, `list-windows`, snapshots, `click`, `type`, `set-value`, the clipboard |
 | Refused | | `press`, `focus-window` and pointer input (Wayland needs GNOME for them); screenshots ask for consent on screen, so use `screen.still` |
-| `--app` | the app's name (`Finder`) | the name `list-apps` prints (Nix wraps some: `.zenity-wrapped`) |
+| `--app` | the app's name (`TextEdit`) | the name `list-apps` prints (Nix wraps some: `.zenity-wrapped`) |
 
 A machine whose `desktop.status` says accessibility is `denied` can't read any app. Tell its person what health
 says to turn on. Don't work around it.
