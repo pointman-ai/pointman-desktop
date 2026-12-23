@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
-use desktop::{install, session};
+use desktop::{install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
 use pointman_extension::v1::health::part::State;
@@ -32,6 +32,8 @@ const SESSION_DAYS: u64 = 1;
 const HEALTH_KEPT: Duration = Duration::from_secs(60);
 /// An answer bigger than this goes back as a file, with the envelope's small parts.
 const ANSWER_MAX: usize = 512 * 1024;
+/// A step's answer, in characters, unless it asks for more.
+const STEP_MAX: u64 = 3600;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -208,14 +210,22 @@ fn strings(v: &Value, name: &str) -> anyhow::Result<Vec<String>> {
         .collect()
 }
 
-/// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
-fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
+/// What an agent asked for, checked: physical input only where this machine's person allows it.
+struct Asked {
+    args: Vec<String>,
+    headed: bool,
+    agent: String,
+    label: String,
+    timeout: Duration,
+}
+
+fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     let args = strings(&job.params["args"], "args")?;
     if args.is_empty() {
         bail!("args is empty: the words after `agent-desktop`, [\"snapshot\", \"--app\", \"Finder\", \"-i\"]");
     }
-    let asked_headed = job.params["headed"].as_bool().unwrap_or(false);
-    if (asked_headed || args.iter().any(|a| a == "--headed")) && !x.setting("headed", false) {
+    let headed = job.params["headed"].as_bool().unwrap_or(false);
+    if (headed || args.iter().any(|a| a == "--headed")) && !x.setting("headed", false) {
         bail!(
             "Physical input is off on {} (the Desktop extension's \"Physical input\" setting): act on refs without \
              headed, or ask this machine's person to turn it on.",
@@ -225,28 +235,35 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let agent = cli::agent_id(job.params["agent"].as_str());
     let label = cli::label(&agent, job.params["doing"].as_str());
     let timeout = Duration::from_secs(job.params["timeout"].as_u64().unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT));
+    Ok(Asked { args, headed, agent, label, timeout })
+}
 
-    job.progress(None, "agent-desktop");
+/// One agent-desktop command in the shared session, as the agent's cursor: its envelope.
+fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Value> {
     let bin = x.cli()?;
     let home = x.home()?;
-    std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
-    let before = files_in(&job.work);
-
     let mut tries = 0;
-    let mut env = loop {
+    loop {
         tries += 1;
-        let shared = if cli::scoped(&args) { None } else { x.shared_session(&bin, &home) };
+        let shared = if cli::scoped(args) { None } else { x.shared_session(&bin, &home) };
         let mut argv = Vec::new();
         if let Some(id) = &shared {
-            x.cursor(&bin, &home, id, &agent, &label);
-            argv.extend(["--session".to_string(), id.clone(), "--agent-id".to_string(), agent.clone()]);
+            x.cursor(&bin, &home, id, &asked.agent, &asked.label);
+            argv.extend(["--session".to_string(), id.clone(), "--agent-id".to_string(), asked.agent.clone()]);
         }
-        if asked_headed && !args.iter().any(|a| a == "--headed") {
+        if asked.headed && !args.iter().any(|a| a == "--headed") {
             argv.push("--headed".to_string());
         }
         argv.extend(args.iter().cloned());
         let vars = x.env(&home);
-        let call = Call { bin: &bin, argv: &argv, env: &vars, unset: session::unset(), cwd: &job.work, timeout };
+        let call = Call {
+            bin: &bin,
+            argv: &argv,
+            env: &vars,
+            unset: session::unset(),
+            cwd: &job.work,
+            timeout: asked.timeout,
+        };
         let ran = cli::run(&call, &|| job.cancelled())?;
         if ran.cancelled {
             bail!(pointman_extension::Cancelled);
@@ -256,18 +273,28 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             x.forget_session();
             continue;
         }
-        break env;
-    };
+        return Ok(env);
+    }
+}
 
-    // what it made: a screenshot's picture, and any file it wrote where it ran (a screenshot or trace path)
+/// `call`, and what it made posted: a screenshot's picture, and any file it wrote where it ran (a trace path).
+fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Option<PathBuf>)> {
+    job.progress(None, "agent-desktop");
+    std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
+    let before = files_in(&job.work);
+    let mut env = call(x, job, asked, &asked.args)?;
     let shot = cli::take_screenshot(&mut env, &job.work, 1)?;
-    let made: Vec<PathBuf> = files_in(&job.work).into_iter().filter(|f| !before.contains(f)).collect();
-    for f in &made {
+    for f in files_in(&job.work).iter().filter(|f| !before.contains(f)) {
         let image = matches!(ext(f).as_str(), "png" | "jpg" | "jpeg");
         job.output(f, if image { "image" } else { "document" }, Role::Main, json!({"file": name_of(f)}));
     }
-    let text = cli::summary(&env);
-    let mut answer = env;
+    Ok((env, shot))
+}
+
+/// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
+fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
+    let (mut answer, shot) = call_and_post(x, job, &asked(x, job)?)?;
+    let text = cli::summary(&answer);
     let size = answer.to_string().len();
     if size > ANSWER_MAX {
         let name = format!("{}.json", file_stem(answer["command"].as_str().unwrap_or_default()));
@@ -283,6 +310,18 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     });
     answer["machine"] = Value::String(x.h.machine());
     Ok(answer)
+}
+
+/// desktop.step, the `desktop_run` tool: the same command, answered as short text (the node gives a tool's agent only
+/// the result's `text`), with the error's code and disposition to branch on.
+fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
+    let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
+    let (env, _) = call_and_post(x, job, &asked(x, job)?)?;
+    let mut out = json!({"ok": env["ok"], "text": outline::answer(&env, max), "machine": x.h.machine()});
+    if env["ok"] != true {
+        out["error"] = json!({"code": env["error"]["code"], "disposition": env["error"]["disposition"]});
+    }
+    Ok(out)
 }
 
 /// A file name made from agent-desktop's `command`: only `[a-z0-9-]`, so it stays in the job's folder.
@@ -511,7 +550,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     type Cmd = fn(&Ext, &Job) -> anyhow::Result<Value>;
-    let commands: [(&str, Cmd); 2] = [("desktop.run", run), ("desktop.status", status)];
+    let commands: [(&str, Cmd); 3] = [("desktop.run", run), ("desktop.step", step), ("desktop.status", status)];
     for (kind, f) in commands {
         let xc = x.clone();
         ext.command(kind, move |job: &Job| f(&xc, job));

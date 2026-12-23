@@ -48,8 +48,24 @@ slash = "run"
 summary = "Any agent-desktop command on this machine: snapshot an app, act on a ref, press keys, launch apps"
 
 [[commands]]
+kind = "desktop.step"
+title = "One step, answered as short text (args, agent, doing?)"
+params = { type = "object", properties = { args = { type = "array", items = { type = "string" }, description = "The words after `agent-desktop`: [\"snapshot\", \"--app\", \"Finder\"], then [\"click\", \"@s8f3k2p9:e8\"]" }, agent = { type = "string", description = "Your handle (patchbay): your own cursor on this screen is labelled with it" }, doing = { type = "string", description = "What you're doing, in up to 5 words, beside your cursor" }, headed = { type = "boolean", default = false, description = "Physical input: moves the pointer and types into the focused window. Only when the person allows it" }, timeout = { type = "integer", minimum = 1, maximum = 600, default = 60, description = "Seconds before it's stopped" }, max = { type = "integer", minimum = 500, maximum = 90000, default = 3600, description = "The answer's length in characters: longer ones are folded" } }, required = ["args"], additionalProperties = false }
+cancellable = true
+outputs = ["image", "document"]
+slash = "step"
+summary = "desktop.run answered as short text: a window as one line an element, instead of agent-desktop's JSON"
+
+[[commands]]
 kind = "desktop.status"
 title = "agent-desktop here: version and permissions"
 params = { type = "object", properties = {}, additionalProperties = false }
 slash = "status"
 summary = "agent-desktop's version on this machine, and whether it may see and control apps"
+
+# on the agent's own machine, a step is one tool call; for another machine, create_job(kind="desktop.step", machine=…)
+[[tools]]
+name = "desktop_run"
+command = "desktop.step"
+description = "Operate this machine's apps with agent-desktop, one step a call, answered at once: read a window (snapshot, find) as short text with refs, or act on a ref (click, type, press). The desktop guidance has the loop and the rules."
+returns = "result"

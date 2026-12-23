@@ -37,6 +37,27 @@ fn a_call_answers_its_envelope_and_a_line() {
 }
 
 #[test]
+fn a_step_answers_in_its_text() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+    let look = step(json!(["snapshot", "--app", "Finder"]));
+    assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
+    assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
+    assert_eq!(step(json!(["click", "@s1:e1"]))["text"], "click, delivered");
+    let e = step(json!(["nonsense"]));
+    assert_eq!((&e["ok"], &e["error"]["code"]), (&json!(false), &json!("INVALID_ARGS")));
+    assert_eq!(e["error"]["disposition"]["retry"], "safe");
+    assert!(e["text"].as_str().unwrap().contains("unknown command"), "{e}");
+
+    let shot = node.run("desktop.step", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
+    assert_eq!(shot.outputs.len(), 1);
+    assert!(shot.result["text"].as_str().unwrap().contains("posted as screenshot-1.png"), "{}", shot.result);
+    let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
+    assert!(e.contains("Physical input is off on testbox"), "{e}");
+}
+
+#[test]
 fn every_agent_has_its_own_cursor_in_one_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
