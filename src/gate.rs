@@ -3,6 +3,8 @@
 //! The model that picks the actions reads whatever is on screen, so nothing it says counts here: not a reason, not a
 //! claim that the person agreed. What isn't known to be harmless stops for a yes.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
@@ -30,8 +32,8 @@ const GRAVE: [&str; 95] = [
 ];
 /// Buttons and links that only look around, by their whole name.
 #[rustfmt::skip]
-const HARMLESS: [&str; 22] = [
-    "back", "forward", "go back", "go forward", "next page", "previous page", "scroll up", "scroll down", "cancel",
+const HARMLESS: [&str; 21] = [
+    "back", "forward", "go back", "go forward", "next page", "previous page", "scroll up", "scroll down",
     "search", "find", "show more", "show less", "see more", "see less", "more", "expand", "collapse",
     "show sidebar", "hide sidebar", "zoom in", "zoom out",
 ];
@@ -42,6 +44,12 @@ const PLACES: [&str; 8] =
 const OPENERS: [&str; 3] = ["combobox", "menubutton", "popupbutton"];
 /// Free text. Not a combobox: a Mac's pop-up menu is one too, and writing in it picks a choice.
 const FIELDS: [&str; 4] = ["textfield", "textarea", "searchfield", "textbox"];
+/// A window's own question. A page can make these too, so not in one.
+const DIALOGS: [&str; 4] = ["sheet", "dialog", "alert", "alertdialog"];
+/// In one of these a button is about one thing of several.
+const LISTS: [&str; 6] = ["cell", "table", "list", "listbox", "outline", "grid"];
+/// These change by themselves, or as the person scrolls.
+const MOVING: [&str; 3] = ["scrollbar", "handle", "progressbar"];
 /// One of a list: which one it is, is what its words say.
 const ROWS: [&str; 4] = ["row", "outlinerow", "treeitem", "listitem"];
 /// What a row can do rather than whose it is, so the words on them don't tell it from another row.
@@ -64,6 +72,13 @@ pub struct Target {
     pub near: Arc<[String]>,
     /// It's in a row that nothing read here tells from another row.
     pub unknown: bool,
+    /// It's surely a dialog's own Cancel: it closes the question and does nothing.
+    pub own_cancel: bool,
+    /// What's selected in the window, for a button outside the rows: a toolbar's Delete is to that.
+    pub selected: Arc<[String]>,
+    /// All there is around it, as one number: a yes is off when it changes. In a row, that's the row. Elsewhere it's
+    /// the largest part of the window where nothing else has its role and name, so all of it when it's the only one.
+    pub around: u64,
 }
 
 /// How many of the words beside it, and of the window's fields, the person is shown, and how much of each.
@@ -125,6 +140,8 @@ fn words(v: &Value, row: bool, out: &mut Vec<String>) -> bool {
     let own = match role {
         "statictext" if name.is_empty() => value,
         "statictext" => name,
+        // a link with text in it has that text counted
+        "link" | "image" if !row && !has_words(v) => name,
         _ if !row || secure => String::new(),
         "combobox" => value,
         _ if FIELDS.contains(&role) => value,
@@ -137,21 +154,112 @@ fn words(v: &Value, row: bool, out: &mut Vec<String>) -> bool {
     out.extend(Some(own).filter(|w| !w.is_empty()));
     for c in v["children"].as_array().into_iter().flatten() {
         // text inside a link is the link's
-        says |= words(c, row, out) && !(row && hint);
+        says |= words(c, row, out) && !hint;
     }
     says
 }
 
+/// There is text inside it.
+fn has_words(v: &Value) -> bool {
+    let has = |c: &Value| c["role"] == "statictext" && !(text(&c["name"]) + &text(&c["value"])).is_empty();
+    children(v).any(|c| has(c) || has_words(c))
+}
+
+fn children(v: &Value) -> impl Iterator<Item = &Value> {
+    v["children"].as_array().into_iter().flatten()
+}
+
+fn has_state(v: &Value, state: &str) -> bool {
+    v["states"].as_array().is_some_and(|s| s.iter().any(|s| s == state))
+}
+
+/// How many that can be acted on in `v` have this role and name.
+fn alike(v: &Value, key: &(String, String)) -> usize {
+    let one = !v["ref_id"].is_null() && v["role"] == key.0.as_str() && text(&v["name"]) == key.1;
+    usize::from(one) + children(v).map(|c| alike(c, key)).sum::<usize>()
+}
+
+/// Everything `v` holds, as a number.
+fn print_of(v: &Value) -> u64 {
+    fn feed(v: &Value, h: &mut DefaultHasher) {
+        let role = v["role"].as_str().unwrap_or_default();
+        if MOVING.contains(&role) {
+            return;
+        }
+        (role, text(&v["name"]), v["value"].to_string()).hash(h);
+        (has_state(v, "checked"), has_state(v, "selected")).hash(h);
+        children(v).for_each(|c| feed(c, h));
+        "end".hash(h);
+    }
+    let mut h = DefaultHasher::new();
+    feed(v, &mut h);
+    h.finish()
+}
+
+/// What the person would call each selected thing in `v`.
+fn selected(v: &Value, out: &mut Vec<String>) {
+    if has_state(v, "selected") {
+        let mut own = vec![text(&v["name"])];
+        words(v, true, &mut own);
+        out.push(own.into_iter().find(|w| !w.is_empty()).unwrap_or_else(|| "(no name)".into()));
+    }
+    children(v).for_each(|c| selected(c, out));
+}
+
+/// The things in `v` that speak of cancelling, a button and its own text as one.
+fn cancels(v: &Value) -> usize {
+    let says = |k: &str| text(&v[k]).to_lowercase().contains("cancel");
+    if says("name") || says("value") {
+        return 1;
+    }
+    children(v).map(cancels).sum()
+}
+
+/// Whether a Cancel inside `path` (outermost first) is surely a dialog's own: the dialog isn't a page's, the button
+/// isn't in a list, and nothing else in the dialog is about cancelling.
+fn dialogs_own(path: &[&Value]) -> bool {
+    let role = |v: &Value| v["role"].as_str().unwrap_or_default().to_string();
+    if path.iter().any(|v| ["webarea", "document"].contains(&role(v).as_str())) {
+        return false;
+    }
+    let Some(at) = path.iter().rposition(|v| DIALOGS.contains(&role(v).as_str())) else {
+        return false;
+    };
+    let listed = |v: &&Value| LISTS.contains(&role(v).as_str()) || ROWS.contains(&role(v).as_str());
+    !path[at..].iter().any(listed) && cancels(path[at]) == 1
+}
+
 /// Every element of a snapshot that can be acted on.
 pub fn targets(data: &Value) -> Vec<Target> {
+    /// The window as a whole.
+    struct Whole {
+        counts: HashMap<(String, String), usize>,
+        selected: Arc<[String]>,
+        print: u64,
+    }
+    fn count(v: &Value, counts: &mut HashMap<(String, String), usize>) {
+        if v["ref_id"].is_string() {
+            *counts.entry((v["role"].as_str().unwrap_or_default().into(), text(&v["name"]))).or_default() += 1;
+        }
+        children(v).for_each(|c| count(c, counts));
+    }
     #[derive(Clone)]
     struct Around {
         near: Arc<[String]>,
         /// In a row, whose words it keeps: a cell's own ("Admin") don't say whose row it is.
         row: bool,
         unknown: bool,
+        /// The closest row's `print_of`.
+        print: u64,
     }
-    fn walk(v: &Value, within: &mut Vec<String>, around: &Around, out: &mut Vec<Target>) {
+    fn walk<'a>(
+        v: &'a Value,
+        whole: &Whole,
+        path: &mut Vec<&'a Value>,
+        within: &mut Vec<String>,
+        around: &Around,
+        out: &mut Vec<Target>,
+    ) {
         let name = text(&v["name"]);
         let role = v["role"].as_str().unwrap_or_default();
         let mut around = around.clone();
@@ -166,8 +274,25 @@ pub fn targets(data: &Value) -> Vec<Target> {
             }
             around.near = own.clone().into();
             around.row = true;
+            around.print = print_of(v);
         }
         if let Some(r) = v["ref_id"].as_str() {
+            let key = (role.to_string(), name.clone());
+            let (mut near, mut print, mut chosen) = (around.near.clone(), around.print, Arc::new([]) as Arc<[String]>);
+            if !around.row {
+                chosen = whole.selected.clone();
+                print = whole.print;
+                if whole.counts.get(&key).is_some_and(|n| *n > 1) {
+                    // the part of the window that's its alone is its row, whatever it's made of
+                    let part = path.iter().rev().take_while(|p| alike(p, &key) == 1).last();
+                    print = print_of(part.unwrap_or(&v));
+                    let mut own = Vec::new();
+                    part.iter().for_each(|p| _ = words(p, true, &mut own));
+                    if !own.is_empty() {
+                        near = own.into();
+                    }
+                }
+            }
             out.push(Target {
                 ref_id: r.into(),
                 role: role.into(),
@@ -181,13 +306,20 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     .map(Into::into)
                     .collect(),
                 within: within.clone(),
-                near: around.near.clone(),
+                near,
                 unknown: around.unknown,
+                own_cancel: role == "button" && name.eq_ignore_ascii_case("cancel") && dialogs_own(path),
+                selected: chosen,
+                around: print,
             });
         }
         if !around.row {
-            words(v, false, &mut own);
+            let says = words(v, false, &mut own);
             if !own.is_empty() {
+                // a link ("Edit") may not say whose it is: what's further out still counts
+                if !says {
+                    own.extend(around.near.iter().cloned());
+                }
                 around.near = own.into();
             }
         }
@@ -195,16 +327,23 @@ pub fn targets(data: &Value) -> Vec<Target> {
         if named {
             within.push(name);
         }
-        for c in v["children"].as_array().into_iter().flatten() {
-            walk(c, within, &around, out);
+        path.push(v);
+        for c in children(v) {
+            walk(c, whole, path, within, &around, out);
         }
+        path.pop();
         if named {
             within.pop();
         }
     }
     let mut out = Vec::new();
-    let around = Around { near: Arc::new([]), row: false, unknown: false };
-    walk(&data["tree"], &mut Vec::new(), &around, &mut out);
+    let tree = &data["tree"];
+    let (mut counts, mut chosen) = (HashMap::new(), Vec::new());
+    count(tree, &mut counts);
+    selected(tree, &mut chosen);
+    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree) };
+    let around = Around { near: Arc::new([]), row: false, unknown: false, print: 0 };
+    walk(tree, &whole, &mut Vec::new(), &mut Vec::new(), &around, &mut out);
     out
 }
 
@@ -302,8 +441,8 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
         return Ask("it has no name, so what it does isn't known".into());
     }
     let only_looks = verb == "click" && t.name.is_ascii() && HARMLESS.contains(&t.name.to_lowercase().as_str());
-    // before the words that stop: a dialog's Cancel button is harmless, and a page's "Cancel" link may not be
-    if only_looks && t.role == "button" {
+    // before the words that stop: a dialog's own Cancel is harmless, and any other may cancel an order
+    if t.role == "button" && (only_looks || (verb == "click" && t.own_cancel)) {
         return Run;
     }
     if let Some(w) = grave(&t.name) {
@@ -384,7 +523,8 @@ impl Pending {
         if t.is("secure") || t.is("disabled") {
             return Err("it can't be pressed now".into());
         }
-        if t.value != self.target.value || fields(all) != self.fields {
+        let was = &self.target;
+        if t.value != was.value || t.around != was.around || t.selected != was.selected || fields(all) != self.fields {
             return Err("what's in the window changed since".into());
         }
         Ok(t)
@@ -401,11 +541,12 @@ impl Pending {
             few
         };
         let beside = self.target.near.iter().map(|w| json!(shortened(w))).collect();
+        let selected = self.target.selected.iter().map(|w| json!(shortened(w))).collect();
         let filled = self.fields.iter().filter(|f| !f.value.is_empty());
         let value = |f: &Field| if f.secret { "(hidden)".into() } else { shortened(&f.value) };
         let fields = filled.map(|f| json!({"name": shortened(&f.name), "value": value(f)})).collect();
         json!({"action": self.action.verb, "role": self.target.role, "name": self.target.name,
-            "text": self.action.text, "in": self.target.within, "beside": some(beside), "fields": some(fields),
+            "text": self.action.text, "in": self.target.within, "beside": some(beside), "selected": some(selected), "fields": some(fields),
             "why": self.why})
     }
 }
@@ -437,6 +578,9 @@ mod tests {
             within: vec![],
             near: Arc::new([]),
             unknown: false,
+            own_cancel: false,
+            selected: Arc::new([]),
+            around: 0,
         }
     }
 
@@ -462,7 +606,7 @@ mod tests {
 
     #[test]
     fn looking_around_runs() {
-        for (role, name) in [("tab", "Network"), ("row", "Documents"), ("link", "Show more"), ("button", "Cancel")] {
+        for (role, name) in [("tab", "Network"), ("row", "Documents"), ("link", "Show more"), ("button", "Back")] {
             assert_eq!(verdict("click", &el(role, name), &[]), Verdict::Run, "{role} {name}");
         }
         assert_eq!(verdict("click", &el("combobox", "typeface"), &[]), Verdict::Run, "it only opens");
@@ -726,6 +870,87 @@ mod tests {
         let mut other = all.clone();
         other[0].value = "all@example.com".into();
         assert!(p.still(&other).is_err(), "a yes is to that To as well");
+    }
+
+    /// Only a dialog's own Cancel surely changes nothing: a row's, a page's or a window's may cancel an order.
+    #[test]
+    fn a_cancel_runs_only_when_its_a_dialogs_own() {
+        let cancel = || json!({"role": "button", "name": "Cancel", "ref_id": "@s1:e1", "children": [{"role": "statictext", "name": "Cancel"}]});
+        let said = |s: &str| json!({"role": "statictext", "name": s});
+        let hold = |role: &str, children: Vec<Value>| json!({"role": role, "children": children});
+        let runs = |inside: Value| {
+            let all = targets(&json!({"tree": {"role": "window", "name": "Shop", "children": [inside]}}));
+            check(&act("click", None), all.iter().find(|t| t.name == "Cancel").unwrap(), &all, &[]) == Verdict::Run
+        };
+        for role in ["sheet", "dialog", "alert", "alertdialog"] {
+            assert!(runs(hold(role, vec![said("Save changes?"), hold("group", vec![cancel()])])), "{role}");
+        }
+        let order = || vec![said("Order 123"), cancel()];
+        for bad in [
+            hold("row", order()),
+            hold("group", order()),
+            hold("sheet", vec![hold("row", order())]),
+            hold("sheet", vec![hold("table", vec![hold("group", order())])]),
+            hold("webarea", vec![hold("dialog", order())]),
+            hold("dialog", vec![hold("webarea", order())]),
+            hold("dialog", vec![said("Cancel this order?"), cancel()]),
+            hold("dialog", vec![hold("group", order()), hold("group", order())]),
+        ] {
+            assert!(!runs(bad.clone()), "{bad}");
+        }
+    }
+
+    /// Rows that are plain groups, whatever their names are in, and however deep the button is.
+    #[test]
+    fn a_yes_to_anns_delete_never_presses_dans_in_plain_groups() {
+        let delete = || json!({"role": "button", "name": "Delete", "ref_id": "@s1:e1"});
+        let link = |who: &str| json!({"role": "group", "children": [{"role": "link", "name": who}, delete()]});
+        let button = |who: &str| json!({"role": "group", "children": [{"role": "button", "name": who}, delete()]});
+        let deep = |who: &str| {
+            json!({"role": "group", "children": [{"role": "statictext", "name": who},
+                {"role": "group", "children": [{"role": "statictext", "name": "Member"}, {"role": "link", "name": "Edit"}, delete()]}]})
+        };
+        let list = |rows: Vec<Value>| {
+            let title = json!({"role": "statictext", "name": "People"});
+            targets(&json!({"tree": {"role": "window", "children": [title, {"role": "group", "children": rows}]}}))
+        };
+        let ask = |all: &[Target]| {
+            let t = all.iter().find(|t| t.name == "Delete").unwrap();
+            Pending::new(act("click", None), t.clone(), String::new(), all)
+        };
+        #[allow(clippy::type_complexity)]
+        let made: [(&str, &dyn Fn(&str) -> Value); 3] = [("link", &link), ("button", &button), ("deep", &deep)];
+        for (kind, make) in made {
+            let alone = list(vec![make("Ann")]);
+            let p = ask(&alone);
+            assert!(p.still(&alone).is_ok(), "{kind}: nothing changed");
+            assert!(p.still(&list(vec![make("Dan")])).is_err(), "{kind}: Ann's was the only one, now Dan's is");
+            let p = ask(&list(vec![make("Ann"), make("Dan")]));
+            assert!(p.still(&list(vec![make("Dan")])).is_err(), "{kind}: only Dan's is left");
+            assert!(p.still(&list(vec![make("Dan"), make("Eve")])).is_err(), "{kind}: Ann is gone");
+            if kind != "button" {
+                assert!(p.certain && p.json()["beside"][0] == "Ann", "{kind}: {}", p.json());
+                assert!(p.still(&list(vec![make("New"), make("Ann"), make("Dan")])).is_ok(), "{kind}: Ann's moved");
+            }
+        }
+    }
+
+    /// A toolbar's Delete is to whatever is selected.
+    #[test]
+    fn a_yes_is_to_what_was_selected() {
+        let list = |chosen: &str| {
+            let row = |who: &&str| {
+                json!({"role": "row", "states": if *who == chosen { json!(["selected"]) } else { json!([]) },
+                "children": [{"role": "statictext", "name": who}]})
+            };
+            let delete = json!({"role": "button", "name": "Delete", "ref_id": "@s1:e1"});
+            let rows: Vec<Value> = ["Ann", "Dan"].iter().map(row).collect();
+            targets(&json!({"tree": {"role": "window", "children": [delete, {"role": "table", "children": rows}]}}))
+        };
+        let all = list("Ann");
+        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
+        assert_eq!(p.json()["selected"], json!(["Ann"]));
+        assert!(p.still(&list("Ann")).is_ok() && p.still(&list("Dan")).is_err());
     }
 
     #[test]

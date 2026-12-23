@@ -82,8 +82,8 @@ should be true at the end; click yourself when you need to see each step.
   as a snapshot has them. For `select`, `set` and `type` it also has the `text`, exactly: the one choice they asked for.
   Never add one they didn't ask for.
 - **Links stop for a yes,** unless `allow` names them or they only page or go back.
-- **`needs_approval`:** nothing was done. Show your person the exact action, its `app` and its `fields` (a message's
-  text, who it's to), and ask. Only after their yes, call again
+- **`needs_approval`:** nothing was done. Show your person the exact action, its `app`, what's `selected` and its
+  `fields` (a message's text, who it's to), and ask. Only after their yes, call again
   with `resume`. A yes covers that one action. Without one, leave it.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
 - It refuses password fields, and presses no keys.

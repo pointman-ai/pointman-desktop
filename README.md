@@ -49,8 +49,9 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   setting, a menu's choice, a link or an unknown button stops for a yes, unless `allow` names it by action, role, name
   and, for a choice, its text. A name or a choice that says send, delete, buy, sign in, OK and the like stops every
   time. Password fields are refused, and there are no key presses. A yes shows the app and what the window's fields
-  hold, covers one action, and only if that element, the words beside it and the fields are as they were. One of
-  several alike, or in a row that nothing read tells from another, is never pressed on a yes.
+  hold, covers one action, and only if that element, everything around it, what's selected and the fields are as they
+  were: around it is its row, or all of the window when it's the only one of its kind there. One of several alike, or
+  in a row that nothing read tells from another, is never pressed on a yes. A Cancel runs only as a dialog's own.
 - **Errors are answers.** agent-desktop's `error` (`STALE_REF`, `APP_NOT_FOUND`…) comes back as the result, for the
   agent to branch on. The job only fails when agent-desktop can't run: not installed, crashed, timed out, or
   physical input asked for where it's off.
