@@ -1,6 +1,6 @@
 //! By hand only, on a machine with a desktop: `cargo test --test live -- --ignored --nocapture`. The extension
 //! installs the real pinned agent-desktop into a scratch state folder, then reads this machine without acting on
-//! anything: status, the running apps, and on macOS a snapshot of Finder in the shared session with a cursor.
+//! anything (`reads_this_machine`): status, the running apps, and on macOS a snapshot of Finder in the shared session with a cursor.
 
 use pointman_extension::testing::StandIn;
 use serde_json::json;
@@ -32,4 +32,60 @@ fn reads_this_machine() {
         let saved = std::fs::read_to_string(node.state_dir_path().join("session.json")).unwrap();
         println!("shared session: {saved}");
     }
+}
+
+/// The operator on real TextEdit documents, macOS only: `cargo test --release --test live operates -- --ignored
+/// --nocapture`. Each is a file this makes in OPERATE_DIR (a temp folder by default), opened in the background, worked
+/// on by its window's id, and read back with agent-desktop, not from the operator's own word. OPERATE_RUNS (1) repeats
+/// it, and OPERATE_NO_CURSOR leaves out the agent's cursor. The windows stay open: it never closes what it can't tell from a person's.
+#[test]
+#[ignore]
+fn operates_textedit() {
+    let node = StandIn::new(env!("CARGO_MANIFEST_DIR"))
+        .binary(env!("CARGO_BIN_EXE_desktop"))
+        .settings(json!({"cursor": std::env::var_os("OPERATE_NO_CURSOR").is_none()}))
+        .machine("live")
+        .start()
+        .unwrap();
+    let dir = std::env::var("OPERATE_DIR").map_or_else(|_| std::env::temp_dir(), std::path::PathBuf::from);
+    let runs: usize = std::env::var("OPERATE_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    let goal = "The document's text is exactly 'Passport, charger, socks', and it is centred, using the alignment \
+                control.";
+    let mut passed = 0;
+    for run in 0..runs {
+        let name = format!("operate-{}-{run}.rtf", std::process::id());
+        std::fs::write(dir.join(&name), "{\\rtf1\\ansi Draft line}").unwrap();
+        assert!(std::process::Command::new("open")
+            .args(["-g", "-a", "TextEdit"])
+            .arg(dir.join(&name))
+            .status()
+            .unwrap()
+            .success());
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let allow = json!([{"action": "click", "role": "checkbox", "name": "align centre"},
+            {"action": "click", "role": "checkbox", "name": "align center"}]);
+        let r = node
+            .run_timeout(
+                "desktop.operate",
+                json!({"goal": goal, "app": "TextEdit", "window": name, "allow": allow, "agent": "live-test", "max_seconds": 60}),
+                std::time::Duration::from_secs(90),
+            )
+            .unwrap()
+            .result;
+        println!("{r:#}");
+        let windows = node.run("desktop.run", json!({"args": ["list-windows", "--app", "TextEdit"]})).unwrap().result;
+        let id =
+            windows["data"].as_array().unwrap().iter().find(|w| w["title"] == name.as_str()).unwrap()["id"].clone();
+        let seen =
+            node.run("desktop.run", json!({"args": ["snapshot", "--window-id", id]})).unwrap().result.to_string();
+        let text = seen.contains("\"Passport, charger, socks\"");
+        let state = |k: &str| {
+            let lines = desktop::outline::lines(&serde_json::from_str::<serde_json::Value>(&seen).unwrap()["data"]);
+            lines.iter().any(|l| l.words.contains(k) && l.state.contains("checked"))
+        };
+        let ok = r["state"] == "done" && text && (state("align centre") || state("align center"));
+        println!("run {run}: state={} text={text} ok={ok}", r["state"]);
+        passed += usize::from(ok);
+    }
+    assert_eq!(passed, runs, "runs that really reached the goal");
 }

@@ -42,8 +42,13 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 |---|---|---|
 | `desktop.run` | `args`, `agent?`, `doing?`, `headed?`, `timeout?` | `agent-desktop <args>` on this machine; its JSON envelope back, with `text` (a line about it) and `machine` |
 | `desktop.step` | the same, `max?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
+| `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 
+- **The operator's gate is code (`src/gate.rs`), never the model.** Looking around and writing in fields runs. A setting
+  or an unknown button stops for a yes, unless `allow` names it by action, role and name. A name that says send, delete,
+  buy, sign in, OK and the like stops every time. Password fields are refused, and there are no key presses. A yes
+  covers one action, and only if that element and the window's fields are as they were.
 - **Errors are answers.** agent-desktop's `error` (`STALE_REF`, `APP_NOT_FOUND`…) comes back as the result, for the
   agent to branch on. The job only fails when agent-desktop can't run: not installed, crashed, timed out, or
   physical input asked for where it's off.

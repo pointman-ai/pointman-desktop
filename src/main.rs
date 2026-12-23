@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
 use desktop::looks::{self, Looks};
-use desktop::{install, outline, session};
+use desktop::operator::{self, Claude, End, Goal, Mind};
+use desktop::{gate, install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
 use pointman_extension::v1::health::part::State;
@@ -39,6 +40,14 @@ const STEP_MAX: u64 = 3600;
 const LOOKS: usize = 3;
 const SETTLE: Duration = Duration::from_millis(250);
 
+/// An operator's limits, unless its call says; the most seconds is under the node's own 600 for a tool.
+const OPERATE_STEPS: u64 = 25;
+const OPERATE_SECONDS: u64 = 120;
+const OPERATE_MAX: u64 = 540;
+/// How long a paused operator waits for its yes, and how many wait.
+const PAUSED_FOR: Duration = Duration::from_secs(3600);
+const PAUSED_MAX: usize = 32;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -56,12 +65,21 @@ struct Shared {
     cursors: HashMap<String, String>,
 }
 
+/// An operator that stopped for a yes.
+struct Paused {
+    at: Instant,
+    agent: String,
+    goal: Goal,
+    pending: gate::Pending,
+}
+
 struct Ext {
     h: Handle,
     /// The last install's error; held while one runs.
     installing: Mutex<Option<String>>,
     session: Mutex<Shared>,
     looks: Mutex<Looks>,
+    paused: Mutex<HashMap<String, Paused>>,
     health: Mutex<Option<(Instant, Result<Value, String>)>>,
 }
 
@@ -392,6 +410,116 @@ fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> any
     Ok(Some(text))
 }
 
+/// The operator's hands: this machine's agent-desktop, headless, in the shared session.
+struct Hands<'a> {
+    x: &'a Ext,
+    job: &'a Job,
+    asked: Asked,
+}
+
+impl operator::Desk for Hands<'_> {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        call(self.x, self.job, &self.asked, args)
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        self.job.check()
+    }
+
+    fn progress(&self, doing: &str) {
+        self.job.progress(None, doing);
+    }
+}
+
+/// desktop.operate: a goal in one window, worked at here until it's done, stuck, or needs a yes.
+fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
+    let started = Instant::now();
+    let p = &job.params;
+    let said = |k: &str| p[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let agent = cli::agent_id(said("agent"));
+    let limit = |k: &str, default: u64, max: u64| p[k].as_u64().unwrap_or(default).clamp(1, max);
+    let until = started + Duration::from_secs(limit("max_seconds", OPERATE_SECONDS, OPERATE_MAX));
+    let max_steps = limit("max_steps", OPERATE_STEPS, 100) as usize;
+    let paused = match said("resume") {
+        None => None,
+        Some(id) => {
+            let mut all = lock(&x.paused);
+            all.retain(|_, w| w.at.elapsed() < PAUSED_FOR);
+            if all.get(id).is_none_or(|w| w.agent != agent) {
+                bail!("Nothing of @{agent}'s is paused as {id}: a yes is used once, within an hour. Start again.");
+            }
+            all.remove(id)
+        }
+    };
+    let (goal, app) = match &paused {
+        Some(w) => (w.goal.goal.clone(), w.goal.app.clone()),
+        None => (
+            said("goal").context("goal is missing: what should be true at the end")?.to_string(),
+            said("app").context("app is missing: the one app to work in")?.to_string(),
+        ),
+    };
+    let allow = gate::Allow::list(&p["allow"])?;
+    std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
+    // started first, so it's warm by the time the window is read
+    let check = || job.check();
+    let mut mind = Claude::start(&operator::claude()?, &job.work, until, &check)?;
+    let label = cli::label(&agent, Some(&goal));
+    let mut hands =
+        Hands { x, job, asked: Asked { args: Vec::new(), headed: false, agent: agent.clone(), label, timeout: QUICK } };
+    let (goal, yes) = match paused {
+        Some(w) => (Goal { max_steps, ..w.goal }, Some(w.pending)),
+        None => {
+            let window = operator::window(&mut hands, &app, said("window"))?;
+            (Goal { goal, app, window, allow, max_steps }, None)
+        }
+    };
+    let report = operator::run(&mut hands, &mut mind, &goal, until, yes)?;
+    let steps: Vec<Value> = report
+        .steps
+        .iter()
+        .map(|s| json!({"did": s.did, "think_ms": s.think_ms as u64, "act_ms": s.act_ms as u64, "look_ms": s.look_ms as u64}))
+        .collect();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    let mut out = json!({"machine": x.h.machine(), "seconds": seconds, "cost_usd": mind.cost(), "steps": steps});
+    let text = match report.end {
+        End::Done { summary, proof } => {
+            out["state"] = "done".into();
+            out["proof"] = json!(proof);
+            let proof = if proof.is_empty() { "nothing named".into() } else { proof.join("; ") };
+            format!("Done: {summary}\nOn screen: {proof}")
+        }
+        End::Stuck(why) => {
+            out["state"] = "stuck".into();
+            format!("Stuck: {why}")
+        }
+        End::Limit(why) => {
+            out["state"] = "limit".into();
+            format!("Stopped after {why}. What it did stays done.")
+        }
+        End::NeedsApproval(pending) => {
+            let id = format!("op_{:x}", SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
+            out["state"] = "needs_approval".into();
+            out["resume"] = json!(id);
+            out["approve"] = pending.json();
+            let text = format!(
+                "Needs a yes: {}\nNot done yet. Ask your person about exactly this; after their yes, call again with \
+                 resume {id}. It covers this one action.",
+                pending.json()
+            );
+            let mut all = lock(&x.paused);
+            all.retain(|_, w| w.at.elapsed() < PAUSED_FOR);
+            if all.len() >= PAUSED_MAX {
+                let oldest = all.iter().min_by_key(|(_, w)| w.at).map(|(k, _)| k.clone());
+                oldest.and_then(|k| all.remove(&k));
+            }
+            all.insert(id, Paused { at: Instant::now(), agent, goal, pending: *pending });
+            text
+        }
+    };
+    out["text"] = json!(format!("{text}\n{} steps, {seconds} s.", steps.len()));
+    Ok(out)
+}
+
 /// A file name made from agent-desktop's `command`: only `[a-z0-9-]`, so it stays in the job's folder.
 fn file_stem(command: &str) -> String {
     let stem: String = command
@@ -604,6 +732,7 @@ fn main() -> anyhow::Result<()> {
         installing: Mutex::new(None),
         session: Mutex::new(Shared::default()),
         looks: Mutex::new(Looks::default()),
+        paused: Mutex::default(),
         health: Mutex::new(None),
     });
 
@@ -619,7 +748,8 @@ fn main() -> anyhow::Result<()> {
     });
 
     type Cmd = fn(&Ext, &Job) -> anyhow::Result<Value>;
-    let commands: [(&str, Cmd); 3] = [("desktop.run", run), ("desktop.step", step), ("desktop.status", status)];
+    let commands: [(&str, Cmd); 4] =
+        [("desktop.run", run), ("desktop.step", step), ("desktop.operate", operate), ("desktop.status", status)];
     for (kind, f) in commands {
         let xc = x.clone();
         ext.command(kind, move |job: &Job| f(&xc, job));
