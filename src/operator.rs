@@ -16,7 +16,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::{clip, summary};
-use crate::gate::{self, Action, Allow, Pending, Target, Verdict};
+use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
 use crate::outline::{self, Line};
 
 pub const MODEL: &str = "claude-sonnet-5-6";
@@ -239,14 +239,18 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
 
 enum Did {
     Ok,
-    /// Not done, or not known: the rest of the batch is dropped, and the model hears why.
+    /// Not done: the rest of the batch is dropped, and the model hears why.
     Not(String),
+    /// agent-desktop answered with an error, but the app may have got it: dropped and told in the same way.
+    Maybe(String),
     Pause(Box<Pending>),
 }
 
 struct Loop<'a> {
     desk: &'a mut dyn Desk,
     goal: &'a Goal,
+    /// Every action done, those before a pause too.
+    done: Vec<Done>,
 }
 
 impl Loop<'_> {
@@ -279,7 +283,7 @@ impl Loop<'_> {
             return Ok(Did::Not(format!("{} isn't there any more, or there's more than one like it now", said(a, t))));
         };
         let pause = |why| {
-            let p = Pending::new(a.clone(), t.clone(), why, &now.targets);
+            let p = Pending::new(a.clone(), t.clone(), why, &now.targets).after(&self.done, &now.lines);
             if !p.certain {
                 // nobody can agree to one of several alike: the yes could land on another
                 return Ok(Did::Not(format!(
@@ -293,16 +297,23 @@ impl Loop<'_> {
             Verdict::Allowed if !now.whole => {
                 pause("the call allowed it, but the window couldn't be read whole".into())
             }
-            Verdict::Run | Verdict::Allowed => self.run(a, &t),
+            Verdict::Run | Verdict::Allowed => self.run(a, &t, &now.lines),
             Verdict::Refuse(why) => Ok(Did::Not(format!("{} is refused: {why}", said(a, &t)))),
             Verdict::Ask(why) => pause(why),
         }
     }
 
-    fn run(&mut self, a: &Action, t: &Target) -> anyhow::Result<Did> {
+    /// `was` is the window just before.
+    fn run(&mut self, a: &Action, t: &Target, was: &[Line]) -> anyhow::Result<Did> {
         self.desk.progress(&said(a, t));
         let env = self.desk.call(&argv(a, t))?;
-        Ok(if env["ok"] == true { Did::Ok } else { Did::Not(summary(&env)) })
+        let sure = env["ok"] == true;
+        // an error that doesn't say how far it got may have got there
+        if !sure && env["error"]["disposition"]["delivery"] == "not_delivered" {
+            return Ok(Did::Not(summary(&env)));
+        }
+        self.done.push(Done { action: a.clone(), target: t.clone(), was: was.to_vec(), sure });
+        Ok(if sure { Did::Ok } else { Did::Maybe(summary(&env)) })
     }
 
     /// The window after some actions: read again a little later while nothing shows.
@@ -331,7 +342,8 @@ pub fn run(
 ) -> anyhow::Result<Report> {
     let mut steps: Vec<Step> = Vec::new();
     let end = |end, steps| Ok(Report { end, steps });
-    let mut lp = Loop { desk, goal };
+    let done = yes.as_ref().map(|p| p.done.clone()).unwrap_or_default();
+    let mut lp = Loop { desk, goal, done };
     let mut note = String::new();
     let mut seen = match look(lp.desk, goal)? {
         Ok(s) => s,
@@ -347,7 +359,17 @@ pub fn run(
                 return end(End::Stuck(why), steps);
             }
         };
-        match lp.run(&p.action, &t)? {
+        // said as a maybe, never as a failure: whoever hears "failed" asks for a second yes
+        let maybe = || {
+            let did = if p.action.verb == "click" { "pressed" } else { "done" };
+            format!("{} may have been {did}: check the window before asking again", said(&p.action, &t))
+        };
+        let ran = lp.run(&p.action, &t, &seen.lines).map_err(|e| match e.is::<pointman_extension::Cancelled>() {
+            true => e,
+            false => e.context(maybe()),
+        });
+        match ran? {
+            Did::Maybe(e) => return end(End::Stuck(format!("{}. {e}", maybe())), steps),
             Did::Not(e) => return end(End::Stuck(format!("the approved action failed: {e}")), steps),
             _ => note = format!("The person agreed to this, and it's done, once: {}.\n", said(&p.action, &t)),
         }
@@ -409,7 +431,7 @@ pub fn run(
             }
             match lp.act(a, &seen)? {
                 Did::Ok => step.did.push(format!("{} {} {}", a.verb, clip(&a.name, 60), a.at)),
-                Did::Not(why) => {
+                Did::Not(why) | Did::Maybe(why) => {
                     note = format!("Stopped at {} {}: {why}.\n", clip(&a.verb, 20), clip(&a.at, 40));
                     break;
                 }

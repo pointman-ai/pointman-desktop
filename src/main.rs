@@ -568,8 +568,9 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             out["resume"] = json!(id);
             let mut approve = pending.json();
             approve["app"] = json!(goal.app);
+            let again = pending.again.as_ref().map(|a| format!("{a} ")).unwrap_or_default();
             let text = format!(
-                "Needs a yes: {}\nNot done yet. Ask your person about exactly this; after their yes, call again with \
+                "Needs a yes: {again}{}\nNot done yet. Ask your person about exactly this; after their yes, call again with \
                  resume {id}. It covers this one action.",
                 approve
             );

@@ -7,11 +7,18 @@ use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use common::*;
 use desktop::gate::{Allow, Pending};
 use desktop::operator::{self, Desk, End, Goal, Mind, Report};
 use pointman_extension::testing::StandIn;
 use serde_json::{json, Value};
+
+/// A click's error, as agent-desktop answers it.
+fn failed(delivery: &str) -> Value {
+    json!({"ok": false, "command": "click", "error": {"code": "TIMEOUT", "message": "no answer in time",
+        "disposition": {"delivery": delivery}}})
+}
 
 /// A chat window: a message field, a switch, and Send. Each look is a new snapshot.
 #[derive(Default)]
@@ -19,6 +26,8 @@ struct Chat {
     looks: usize,
     message: String,
     muted: bool,
+    /// A press ends in an error with this delivery, and the window can't be read whole after it.
+    fails: Option<&'static str>,
     sent: Vec<String>,
     /// Every action that reached the window.
     acts: Vec<Vec<String>>,
@@ -40,11 +49,16 @@ impl Desk for Chat {
                 json!({"role": "button", "name": "Send", "ref_id": r(3)}),
             ];
             children.extend(self.sent.iter().map(|m| json!({"role": "statictext", "name": format!("You: {m}")})));
-            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Chat", "complete": true,
+            return Ok(
+                json!({"ok": true, "command": "snapshot", "data": {"app": "Chat", "complete": self.fails.is_none() || self.acts.is_empty(),
                 "window": {"id": "w-1", "title": "Sam"}, "snapshot_id": format!("s{}", self.looks),
-                "tree": {"role": "window", "name": "Sam", "children": children}}}));
+                "tree": {"role": "window", "name": "Sam", "children": children}}}),
+            );
         }
         self.acts.push(args.to_vec());
+        if let Some(delivery) = self.fails {
+            return Ok(failed(delivery));
+        }
         let at = args.iter().find(|a| a.starts_with('@')).unwrap();
         match (args[0].as_str(), at.rsplit(':').next().unwrap()) {
             ("set-value", "e1") => self.message = args[3].clone(),
@@ -129,9 +143,132 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     // as it was: sent, and a second send stops again
     let again = json!({"actions": [["click", "Send", at(3)]]});
     let (r, shown) = go(&mut chat, json!([]), vec![again], Some(*p));
-    assert!(matches!(r.end, End::NeedsApproval(_)), "{:?}", r.end);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    assert_eq!(p.json()["again"], "A button called \"Send\" was already pressed once, when the words beside it were different. It may be the same one. Press again?");
     assert_eq!(chat.sent, ["hi"]);
     assert!(shown[0].contains("The person agreed to this, and it's done, once: click button Send"), "{shown:?}");
+}
+
+/// A shop with two plans, each with its own Buy.
+#[derive(Default)]
+struct Shop {
+    looks: usize,
+    bought: Vec<String>,
+    /// Buying shows beside its button.
+    tells: bool,
+    /// What a press answers instead of ok; `None` inside: nothing, agent-desktop was stopped.
+    fails: Option<Option<Value>>,
+}
+
+impl Desk for Shop {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            self.looks += 1;
+            let plan = |n: usize, name: &str| {
+                let owned = self.tells && self.bought.contains(&format!("e{n}"));
+                json!({"role": "listitem", "name": name, "children": [
+                    {"role": "statictext", "name": if owned { format!("{name}, yours") } else { name.to_string() }},
+                    {"role": "button", "name": "Buy", "ref_id": format!("@s{}:e{n}", self.looks)}]})
+            };
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Shop", "complete": true,
+                "window": {"id": "w-1", "title": "Plans"}, "snapshot_id": format!("s{}", self.looks),
+                "tree": {"role": "window", "name": "Plans", "children": [plan(1, "Small"), plan(2, "Large")]}}}));
+        }
+        self.bought.push(args[1].rsplit(':').next().unwrap().into());
+        if let Some(answer) = &self.fails {
+            return answer.clone().context("agent-desktop didn't answer in time");
+        }
+        Ok(json!({"ok": true, "command": args[0], "data": {}}))
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+/// Presses these Buys, each with a yes: what each question said first.
+fn buys(shop: &mut Shop, which: &[usize]) -> Vec<Value> {
+    let mut yes = None;
+    let ask = |n: &usize| {
+        let mut mind = Script(vec![json!({"actions": [["click", "Buy", at(*n)]]})], vec![]);
+        let until = Instant::now() + Duration::from_secs(20);
+        let r = operator::run(shop, &mut mind, &goal(json!([])), until, yes.take()).unwrap();
+        let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+        let again = p.json()["again"].clone();
+        yes = Some(*p);
+        again
+    };
+    which.iter().map(ask).collect()
+}
+
+#[test]
+fn a_second_yes_is_told_it_was_done_before() {
+    let mut shop = Shop::default();
+    let said = buys(&mut shop, &[2, 2, 2]);
+    assert_eq!(
+        said,
+        [
+            Value::Null,
+            json!("This was already pressed once; the window shows no change. Press again?"),
+            json!("This was already pressed 2 times; the window shows no change. Press again?")
+        ]
+    );
+    assert_eq!(shop.bought, ["e2", "e2"], "the last one waits for its yes");
+}
+
+#[test]
+fn a_buy_that_changed_the_words_beside_it_is_still_known() {
+    let mut shop = Shop { tells: true, ..Default::default() };
+    let said = buys(&mut shop, &[2, 2]);
+    assert_eq!(said[1], "A button called \"Buy\" was already pressed once, when the words beside it were different. It may be the same one. Press again?");
+}
+
+/// Buy with a yes, when its press answers `fails`: how it ended.
+fn a_failed_buy(fails: Option<Value>) -> Result<End, String> {
+    let mut shop = Shop::default();
+    let ask = vec![json!({"actions": [["click", "Buy", at(2)]]})];
+    let until = Instant::now() + Duration::from_secs(20);
+    let r = operator::run(&mut shop, &mut Script(ask, vec![]), &goal(json!([])), until, None).unwrap();
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    shop.fails = Some(fails);
+    let r = operator::run(&mut shop, &mut Script(vec![], vec![]), &goal(json!([])), until, Some(*p));
+    assert_eq!(shop.bought, ["e2"]);
+    r.map(|r| r.end).map_err(|e| format!("{e:#}"))
+}
+
+#[test]
+fn an_approved_press_that_may_have_landed_isnt_called_a_failure() {
+    let maybe = "click button Buy may have been pressed: check the window before asking again";
+    let silent = json!({"ok": false, "command": "click", "error": {"code": "INTERNAL"}});
+    for e in [failed("delivery_uncertain"), failed("delivered_unverified"), silent] {
+        let end = a_failed_buy(Some(e)).unwrap();
+        assert!(
+            matches!(&end, End::Stuck(w) if w.starts_with(maybe) && !w.contains("the approved action failed")),
+            "{end:?}"
+        );
+    }
+    let e = a_failed_buy(None).unwrap_err();
+    assert!(e.starts_with(maybe), "agent-desktop never answered: {e}");
+    let end = a_failed_buy(Some(failed("not_delivered"))).unwrap();
+    assert!(matches!(&end, End::Stuck(w) if w.starts_with("the approved action failed")), "{end:?}");
+}
+
+#[test]
+fn a_press_the_call_allowed_that_may_have_landed_is_in_the_next_question() {
+    let allow = json!([{"action": "click", "role": "checkbox", "name": "Mute"}]);
+    let mute = || json!({"actions": [["click", "Mute", at(2)]]});
+    let again = |delivery| {
+        let mut chat = Chat { fails: Some(delivery), ..Default::default() };
+        let (r, _) = go(&mut chat, allow.clone(), vec![mute(), mute()], None);
+        let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+        assert_eq!(chat.acts.len(), 1, "the second waits for a yes");
+        p.json()["again"].clone()
+    };
+    assert_eq!(
+        again("delivery_uncertain"),
+        "This may already have been pressed; the window shows no change. Press again?"
+    );
+    assert_eq!(again("not_delivered"), Value::Null);
 }
 
 /// A list that reuses its rows, as a Mac table does: an old ref presses whatever is in that row now.
@@ -422,7 +559,7 @@ fn the_command_pauses_and_resumes() {
     let run = |p: Value| node.run("desktop.operate", p);
     let r = run(json!({"goal": "Go back", "app": "Finder", "agent": "a"})).unwrap().result;
     assert_eq!((&r["state"], &r["approve"]["name"]), (&json!("needs_approval"), &json!("Forward")), "{r}");
-    assert_eq!(r["approve"]["app"], "Finder");
+    assert_eq!((&r["approve"]["app"], &r["approve"]["again"]), (&json!("Finder"), &Value::Null));
     assert!(fake.calls_of("clear").is_empty());
     let id = r["resume"].as_str().unwrap().to_string();
     assert!(r["text"].as_str().unwrap().contains(&id), "a tool's agent sees only the text");
