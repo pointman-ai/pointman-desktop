@@ -247,8 +247,9 @@ pub fn summary(env: &Value) -> String {
 }
 
 /// A screenshot without a path comes back as base64 PNG in `data.data`: write it to `dir` and put its name there
-/// instead, so the answer stays small and the picture can be posted.
-pub fn take_screenshot(env: &mut Value, dir: &Path, n: usize) -> anyhow::Result<Option<PathBuf>> {
+/// instead, so the answer stays small and the picture can be posted. The name has the job's id: the board keeps one
+/// file per name, so a shared name would put one agent's screen behind another's link.
+pub fn take_screenshot(env: &mut Value, dir: &Path, job: &str) -> anyhow::Result<Option<PathBuf>> {
     use base64::Engine;
     if env["command"] != "screenshot" || env["ok"] != true {
         return Ok(None);
@@ -256,7 +257,7 @@ pub fn take_screenshot(env: &mut Value, dir: &Path, n: usize) -> anyhow::Result<
     let Some(b64) = env["data"]["data"].as_str() else { return Ok(None) };
     let format = env["data"]["format"].as_str().unwrap_or("png").to_string();
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).context("its screenshot isn't base64")?;
-    let name = format!("screenshot-{n}.{}", if format == "jpeg" || format == "jpg" { "jpg" } else { "png" });
+    let name = format!("screenshot-{job}.{}", if format == "jpeg" || format == "jpg" { "jpg" } else { "png" });
     let path = dir.join(&name);
     std::fs::write(&path, bytes)?;
     env["data"]["data"] = Value::String(format!("(posted as {name})"));
@@ -324,12 +325,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut env = json!({"ok": true, "command": "screenshot", "data": {"data": "iVBORw0KGgo=", "format": "png",
             "width": 2, "height": 2}});
-        let path = take_screenshot(&mut env, dir.path(), 1).unwrap().unwrap();
+        let path = take_screenshot(&mut env, dir.path(), "173371").unwrap().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG\r\n\x1a\n");
-        assert_eq!(env["data"]["file"], "screenshot-1.png");
-        assert_eq!(env["data"]["data"], "(posted as screenshot-1.png)");
+        assert_eq!(env["data"]["file"], "screenshot-173371.png");
+        assert_eq!(env["data"]["data"], "(posted as screenshot-173371.png)");
         let mut other = json!({"ok": true, "command": "snapshot", "data": {"data": "x"}});
-        assert!(take_screenshot(&mut other, dir.path(), 2).unwrap().is_none());
+        assert!(take_screenshot(&mut other, dir.path(), "2").unwrap().is_none());
     }
 
     #[test]

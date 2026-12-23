@@ -8,10 +8,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::*;
-use pointman_extension::testing::RunOptions;
+use pointman_extension::testing::{Done, RunOptions};
 use serde_json::json;
 
 const MAC: bool = cfg!(target_os = "macos");
+
+/// The name of the one file a call posted.
+fn name(done: &Done) -> String {
+    assert_eq!(done.outputs.len(), 1, "{:?}", done.outputs);
+    done.outputs[0].path.rsplit('/').next().unwrap().to_string()
+}
 
 #[test]
 fn a_call_answers_its_envelope_and_a_line() {
@@ -52,7 +58,7 @@ fn a_step_answers_in_its_text() {
 
     let shot = node.run("desktop.step", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
     assert_eq!(shot.outputs.len(), 1);
-    assert!(shot.result["text"].as_str().unwrap().contains("posted as screenshot-1.png"), "{}", shot.result);
+    assert!(shot.result["text"].as_str().unwrap().contains(&format!("posted as {}", name(&shot))), "{}", shot.result);
     let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
     assert!(e.contains("Physical input is off on testbox"), "{e}");
 }
@@ -145,11 +151,13 @@ fn a_screenshot_is_posted_not_answered() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let done = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
-    assert_eq!(done.result["data"]["file"], "screenshot-1.png");
+    assert_eq!(done.result["data"]["file"], name(&done));
     assert!(!done.result.to_string().contains("iVBORw0KGgo"), "no base64 in the answer");
     assert_eq!(done.outputs.len(), 1);
     assert_eq!(done.outputs[0].kind, "image");
-    assert!(done.result["text"].as_str().unwrap().ends_with("posted screenshot-1.png"));
+    assert!(done.result["text"].as_str().unwrap().ends_with(&format!("posted {}", name(&done))));
+    let another = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Mail"], "agent": "b"})).unwrap();
+    assert_ne!(name(&another), name(&done), "the board keeps one file per name: each job's picture is its own");
 
     let to_file = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder", "out.png"]})).unwrap();
     assert_eq!(to_file.outputs.len(), 1, "a file it wrote where it ran is posted too");
@@ -161,7 +169,9 @@ fn a_huge_answer_goes_back_as_a_file() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let done = node.run("desktop.run", json!({"args": ["big"]})).unwrap();
-    assert_eq!(done.result["data"]["file"], "snapshot.json");
+    assert_eq!(done.result["data"]["file"], name(&done));
+    let another = node.run("desktop.run", json!({"args": ["big"], "agent": "b"})).unwrap();
+    assert_ne!(name(&another), name(&done), "a window's text is its job's own file too");
     assert!(done.result.to_string().len() < 2000);
     assert_eq!(done.outputs[0].kind, "document");
 }
