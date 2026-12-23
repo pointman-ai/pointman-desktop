@@ -4,8 +4,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -71,7 +70,10 @@ pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
             let _ = child.kill();
             break child.wait().ok();
         }
-        thread::sleep(Duration::from_millis(20));
+        // its output closing says it's ending, so it's seen at once; the wait is how often a cancel is looked for
+        if out.closed_by(Instant::now() + Duration::from_millis(20)) {
+            thread::sleep(Duration::from_millis(1));
+        }
     };
     ran.code = status.and_then(|s| s.code());
     let grace = Instant::now() + LINGER;
@@ -83,41 +85,54 @@ pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
 /// How long output may keep coming after the CLI has ended, before what's there is taken.
 const LINGER: Duration = Duration::from_millis(500);
 
+#[derive(Default)]
+struct Output {
+    bytes: Vec<u8>,
+    /// Set as the pipe closes, with the bell rung.
+    closed: bool,
+}
+
 /// One of its pipes, read on a thread into a buffer that can be taken before the pipe closes.
 struct Pipe {
-    buf: Arc<Mutex<Vec<u8>>>,
-    done: Arc<AtomicBool>,
+    read: Arc<(Mutex<Output>, Condvar)>,
 }
 
 impl Pipe {
     fn read(mut from: impl Read + Send + 'static, max: u64) -> Pipe {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let done = Arc::new(AtomicBool::new(false));
-        let (b, d) = (buf.clone(), done.clone());
+        let read = Arc::new((Mutex::<Output>::default(), Condvar::new()));
+        let shared = read.clone();
         thread::spawn(move || {
+            let (state, bell) = &*shared;
             let mut chunk = [0u8; 64 * 1024];
             loop {
                 match from.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let mut b = b.lock().unwrap_or_else(|e| e.into_inner());
+                        let buf = &mut state.lock().unwrap_or_else(|e| e.into_inner()).bytes;
                         // past the most it keeps, the rest is drained, so a chatty CLI never blocks on a full pipe
-                        let room = (max as usize).saturating_sub(b.len());
-                        b.extend_from_slice(&chunk[..n.min(room)]);
+                        let room = (max as usize).saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..n.min(room)]);
                     }
                 }
             }
-            d.store(true, Ordering::SeqCst);
+            state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+            bell.notify_all();
         });
-        Pipe { buf, done }
+        Pipe { read }
+    }
+
+    /// Whether it has closed, waiting until `by` for it to.
+    fn closed_by(&self, by: Instant) -> bool {
+        let (state, bell) = &*self.read;
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
+        let left = by.saturating_duration_since(Instant::now());
+        bell.wait_timeout_while(state, left, |s| !s.closed).unwrap_or_else(|e| e.into_inner()).0.closed
     }
 
     /// What it has: once the pipe closes, or at `by`, whichever is first.
     fn take(&self, by: Instant) -> Vec<u8> {
-        while !self.done.load(Ordering::SeqCst) && Instant::now() < by {
-            thread::sleep(Duration::from_millis(10));
-        }
-        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
+        self.closed_by(by);
+        std::mem::take(&mut self.read.0.lock().unwrap_or_else(|e| e.into_inner()).bytes)
     }
 }
 
@@ -177,6 +192,14 @@ pub fn session_ended(env: &Value) -> bool {
 pub fn scoped(args: &[String]) -> bool {
     args.iter()
         .any(|a| a == "--session" || a.starts_with("--session=") || a == "--agent-id" || a.starts_with("--agent-id="))
+}
+
+/// Whether `args` only read, so no cursor moves and its label can wait for the next action.
+pub fn reads(args: &[String]) -> bool {
+    args.first().is_some_and(|a| {
+        a.starts_with("list-")
+            || matches!(a.as_str(), "snapshot" | "find" | "get" | "is" | "screenshot" | "status" | "version" | "skills")
+    })
 }
 
 /// An agent's handle as agent-desktop's agent id: 1 to 64 letters, digits, `-` or `_`.
@@ -306,6 +329,33 @@ mod tests {
         assert!(scoped(&a(&["--session", "s1", "snapshot"])));
         assert!(scoped(&a(&["snapshot", "--agent-id=x"])));
         assert!(!scoped(&a(&["snapshot", "--app", "Finder"])));
+    }
+
+    #[test]
+    fn what_only_reads_is_known() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(reads(&a(&["snapshot", "--app", "Finder"])) && reads(&a(&["list-windows"])));
+        for acts in ["click", "press", "launch", "batch", "--headed"] {
+            assert!(!reads(&a(&[acts, "snapshot"])), "{acts}");
+        }
+        assert!(!reads(&[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_is_taken_as_soon_as_it_ends() {
+        let argv = ["-c", "echo hi; sleep 5 >/dev/null 2>&1 &"].map(String::from);
+        let call = Call {
+            bin: Path::new("/bin/sh"),
+            argv: &argv,
+            env: &[],
+            unset: &[],
+            cwd: Path::new("/"),
+            timeout: Duration::from_secs(10),
+        };
+        let ran = run(&call, &|| false).unwrap();
+        assert_eq!((ran.code, ran.stdout.as_slice()), (Some(0), b"hi\n".as_slice()));
+        assert!(!ran.timed_out && !ran.cancelled);
     }
 
     #[test]

@@ -50,7 +50,9 @@ fn a_step_answers_in_its_text() {
     let look = step(json!(["snapshot", "--app", "Finder"]));
     assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
+    assert!(fake.calls_of("cursor-overlay").is_empty(), "looking sets no cursor");
     assert_eq!(step(json!(["click", "@s1:e1"]))["text"], "click, delivered");
+    assert_eq!(fake.calls_of("cursor-overlay").len(), usize::from(MAC), "acting does");
     let e = step(json!(["nonsense"]));
     assert_eq!((&e["ok"], &e["error"]["code"]), (&json!(false), &json!("INVALID_ARGS")));
     assert_eq!(e["error"]["disposition"]["retry"], "safe");
@@ -67,10 +69,11 @@ fn a_step_answers_in_its_text() {
 fn every_agent_has_its_own_cursor_in_one_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    let snap = json!({"args": ["snapshot", "--app", "Finder"], "agent": "patchbay", "doing": "opening the render"});
-    node.run("desktop.run", snap.clone()).unwrap();
+    let act = |agent: &str| json!({"args": ["click", "@s1:e1"], "agent": agent, "doing": "opening the render"});
+    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "patchbay", "doing": "looking"})).unwrap();
+    node.run("desktop.run", act("patchbay")).unwrap();
     node.run("desktop.run", json!({"args": ["click", "@s1:e1"], "agent": "@deskprobe"})).unwrap();
-    node.run("desktop.run", snap).unwrap();
+    node.run("desktop.run", act("patchbay")).unwrap();
 
     if !MAC {
         assert!(fake.calls_of("session").is_empty() && fake.calls_of("cursor-overlay").is_empty());
@@ -87,12 +90,13 @@ fn every_agent_has_its_own_cursor_in_one_session() {
     assert_eq!(
         labels,
         [("patchbay".into(), "@patchbay: opening the render".into()), ("deskprobe".into(), "@deskprobe".into())],
-        "a cursor for each agent, set once while its label stays"
+        "a cursor for each agent, set for its first action and once while its label stays: looking moves none"
     );
+    assert!(cursors.iter().all(|c| c.flag("--travel-ms").as_deref() == Some("30,30")), "no waiting on its travel");
     for c in fake.calls_of("snapshot").iter().chain(&fake.calls_of("click")) {
         assert_eq!(c.flag("--session").as_deref(), Some("run-1"), "{:?}", c.args);
     }
-    assert_eq!(fake.calls_of("click")[0].flag("--agent-id").as_deref(), Some("deskprobe"));
+    assert_eq!(fake.calls_of("click")[1].flag("--agent-id").as_deref(), Some("deskprobe"));
 }
 
 #[test]
@@ -102,12 +106,12 @@ fn an_ended_session_starts_again_once() {
     }
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    node.run("desktop.run", json!({"args": ["click"], "agent": "a"})).unwrap();
     fake.end("run-1");
-    let done = node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    let done = node.run("desktop.run", json!({"args": ["click"], "agent": "a"})).unwrap();
     assert_eq!(done.result["ok"], true, "{}", done.result);
-    let snaps = fake.calls_of("snapshot");
-    assert_eq!(snaps.iter().map(|c| c.flag("--session").unwrap()).collect::<Vec<_>>(), ["run-1", "run-1", "run-2"]);
+    let clicks = fake.calls_of("click");
+    assert_eq!(clicks.iter().map(|c| c.flag("--session").unwrap()).collect::<Vec<_>>(), ["run-1", "run-1", "run-2"]);
     assert_eq!(fake.calls_of("cursor-overlay").len(), 2, "the new session gets the agent's cursor again");
 }
 
