@@ -91,8 +91,11 @@ should be true at the end; click yourself when you need to see each step.
 - **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't
   open. Ask it what a folder holds, not to select, open or change anything there.
 - It refuses password fields, and presses no keys.
-- **`TIMEOUT` reading a window that's behind others** (seen in VS Code): nothing was pressed. It reads
-  once it has been in front, which takes the person's focus, so ask them to bring it forward.
+- **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
+  or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
+  web page may be missing`. Reading the window pressed nothing, but an action before it may have landed: don't repeat it
+  until you've looked. What you don't see may still be there. Ask your person to bring the window to the front for a
+  second, then take a new snapshot: after that it can be read while covered. A goal stops with `stuck` and says the same.
 
 ## Rules
 
