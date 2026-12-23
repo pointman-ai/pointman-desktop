@@ -42,8 +42,16 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 |---|---|---|
 | `desktop.run` | `args`, `agent?`, `doing?`, `headed?`, `timeout?` | `agent-desktop <args>` on this machine; its JSON envelope back, with `text` (a line about it) and `machine` |
 | `desktop.step` | the same, `max?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
+| `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 
+- **The operator's gate is code (`src/gate.rs`), never the model.** Looking around and writing in fields runs. A
+  setting, a menu's choice, a link or an unknown button stops for a yes, unless `allow` names it by action, role, name
+  and, for a choice, its text. A name or a choice that says send, delete, buy, sign in, OK and the like stops every
+  time. Password fields are refused, and there are no key presses. A yes shows the app and what the window's fields
+  hold, covers one action, and only if that element, everything around it, what's selected and the fields are as they
+  were: around it is its row, or all of the window when it's the only one of its kind there. One of several alike, or
+  in a row that nothing read tells from another, is never pressed on a yes. Every Cancel stops for a yes.
 - **Errors are answers.** agent-desktop's `error` (`STALE_REF`, `APP_NOT_FOUND`…) comes back as the result, for the
   agent to branch on. The job only fails when agent-desktop can't run: not installed, crashed, timed out, or
   physical input asked for where it's off.

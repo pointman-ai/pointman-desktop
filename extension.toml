@@ -57,6 +57,14 @@ slash = "step"
 summary = "desktop.run answered as short text: a window as one line an element, instead of agent-desktop's JSON"
 
 [[commands]]
+kind = "desktop.operate"
+title = "Reach a goal in one window by itself (goal, app)"
+params = { type = "object", properties = { goal = { type = "string", description = "What should be true at the end, with every exact text to write" }, app = { type = "string", description = "The one app it works in: TextEdit" }, window = { type = "string", description = "The window's title, when the app has more than one" }, allow = { type = "array", description = "Changes your person already asked for, each on the one element with exactly this role and name. Sends, deletes, purchases and the like stop for a yes anyway", items = { type = "object", properties = { action = { type = "string", description = "click, select, set, type or clear" }, role = { type = "string", description = "As a snapshot has it: checkbox" }, name = { type = "string", description = "Its whole name: bold" }, text = { type = "string", description = "For select, set and type, and needed there: exactly the choice or text" } }, required = ["action", "role", "name"], additionalProperties = false } }, agent = { type = "string", description = "Your handle (patchbay)" }, max_steps = { type = "integer", minimum = 1, maximum = 100, default = 25 }, max_seconds = { type = "integer", minimum = 1, maximum = 540, default = 120 }, resume = { type = "string", description = "The id a paused call answered: only after your person's yes to exactly the action it showed" } }, additionalProperties = false }
+cancellable = true
+slash = "operate"
+summary = "A goal, worked at on this machine with its own Claude sign-in; stops for a yes before what can't be undone"
+
+[[commands]]
 kind = "desktop.status"
 title = "agent-desktop here: version and permissions"
 params = { type = "object", properties = {}, additionalProperties = false }
@@ -68,4 +76,10 @@ summary = "agent-desktop's version on this machine, and whether it may see and c
 name = "desktop_run"
 command = "desktop.step"
 description = "Operate this machine's apps with agent-desktop, one step a call, answered at once: read a window (snapshot, find) as short text with refs, or act on a ref (click, type, press) and read what it changed. The desktop guidance has the loop and the rules."
+returns = "result"
+
+[[tools]]
+name = "desktop_operate"
+command = "desktop.operate"
+description = "Hand over a goal in one window of an app on this machine, and get one answer: done with what's on screen, stuck, or the exact action that needs your person's yes. Faster than clicking step by step. The desktop guidance has the rules."
 returns = "result"

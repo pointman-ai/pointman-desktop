@@ -71,6 +71,26 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 - **The full guide:** `["skills", "get", "desktop"]` with `max` 30000, plus `["skills", "get", "platform"]` for that
   machine's OS.
 
+## Hand over a goal
+
+`desktop_operate {goal, app, agent}` works at a goal in one window by itself and answers once. Use it when you know what
+should be true at the end; click yourself when you need to see each step.
+
+- **Say the end, exactly:** "The document's text is exactly 'Lunch at 1', and it is centred". It only knows the goal.
+- **Two windows open:** give `window`, its title.
+- **`allow`** names a change your person already asked for: `{"action": "click", "role": "checkbox", "name": "bold"}`,
+  as a snapshot has them. For `select`, `set` and `type` it also has the `text`, exactly: the one choice they asked for.
+  Never add one they didn't ask for.
+- **Links stop for a yes,** unless `allow` names them or they only page or go back.
+- **`needs_approval`:** nothing was done. Show your person the exact action, its `app`, what's `selected` and its
+  `fields` (a message's text, who it's to), and ask. Only after their yes, call again
+  with `resume`. A yes covers that one action. Without one, leave it.
+- **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
+- **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
+- **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't
+  open. Ask it what a folder holds, not to select, open or change anything there.
+- It refuses password fields, and presses no keys.
+
 ## Rules
 
 - **Headless first.** A ref action goes through the accessibility API. It doesn't move the pointer, take focus or
