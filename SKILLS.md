@@ -6,14 +6,15 @@ description: Operate any machine's desktop apps through the desktop extension (a
 # Operating a machine's apps
 
 The `desktop` extension runs [agent-desktop](https://github.com/vercel-labs/agent-desktop) on each machine that
-has it. You can drive any of those machines from wherever you are:
+has it. **One step is one call:** you act, and the same answer says what changed.
 
-```
-create_job(kind="desktop.run", machine="mac-m4", params={"extension": {
-    "args": ["snapshot", "--app", "Finder", "-i", "--compact"], "agent": "<your handle>", "doing": "finding the render"}})
-```
+- **On your own machine:** the `desktop_run` tool, answered at once.
+  `desktop_run(args=["snapshot", "--app", "Finder"], agent="<your handle>", doing="finding the render")`
+- **On another machine:** the same step as a job, then `get_job` for its answer.
+  `create_job(kind="desktop.step", machine="mac-m4", params={"extension": {"args": [...], "agent": "<your handle>"}})`
 
 `list_nodes` shows which machines run it. `desktop.status` gives a machine's version and what it lets agents do.
+`desktop.run` takes the same `args` and answers agent-desktop's own JSON: only for a field the short text leaves out.
 
 ## When a person wants to watch, open the screen pane first
 
@@ -34,23 +35,39 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 
 ## The loop
 
-1. **Look:** `["snapshot", "--app", "<App>", "-i", "--compact"]`. A busy app: first `--skeleton`, then
-   `["snapshot", "--root", "<ref>", "-i", "--compact"]` on one region. `find` works when you know the role or name.
-   `list-apps` and `list-windows` show what's running.
-2. **Act on a ref from that snapshot:** `["click", "@s8f3k2p9:e8"]`, `["type", "<ref>", "text"]`,
-   `["set-value", "<ref>", "text"]`, `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
-   `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
-3. **Check:** snapshot the same region again. A ref is good for one snapshot only. `STALE_REF` or `AMBIGUOUS_TARGET`
-   means: take a new snapshot and use its refs.
-4. **Retry** only when `error.disposition.retry` is `safe`. Any other value means the action may have landed:
-   read the state before you try again, or you click, type or send twice.
+1. **Look once:** `["snapshot", "--app", "<App>"]`. You get a line an element, and how to write its ref:
 
-- **Several steps at once:** use `batch`, so they run in one call.
-- **The full guide:** `["skills", "get", "desktop"]`, plus `["skills", "get", "platform"]` for that machine's OS.
-  Flags: `["<command>", "--help"]`.
-- **Every call answers with agent-desktop's JSON:** `ok`, then `data` or `error`, plus `text`, a line about it.
-  An `error` is an answer to branch on: read its `code` and `disposition`. A job only fails when agent-desktop
-  couldn't run at all.
+   ```
+   Finder, Downloads (w-12). Refs: @s8f3k2p9:e1 for e1.
+   toolbar
+    e1 button Back [disabled]
+   e8 textfield Search
+   ```
+2. **Act on a ref:** `["click", "@s8f3k2p9:e8"]`, `["type", "<ref>", "text"]`, `["set-value", "<ref>", "text"]`,
+   `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
+   `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
+3. **Read what changed in the same answer:** `-` lines are gone, `+` lines are new, with the new snapshot's refs. Every
+   other ref you have still works: it's checked against the window as it is now, and sent only when it's surely the
+   same element. Go straight to the next action: no snapshot in between. A line with neither mark
+   didn't change: it's the row the change is in. When alike rows can't be told apart, or some moved, you get the whole
+   window instead.
+4. **`Nothing changed`** doesn't prove the action failed. Check before you repeat it, or you click, type or send twice.
+   After an error, retry only when it says `Retry: safe`. `STALE_REF` means nothing was done, and comes with
+   the whole window again: use its refs.
+
+**Faster still:**
+
+- **You know the name:** `["find", "--app", "<App>", "--role", "button", "--name", "Save"]` instead of a snapshot.
+  Its refs are good until the next action.
+- **You know the next steps:** send them in one `batch`, and read each step's line:
+  `["batch", "[{\"command\":\"set-value\",\"args\":{\"ref_id\":\"<ref>\",\"value\":\"Ada\"}},{\"command\":\"click\",\"args\":{\"ref_id\":\"<ref>\"}}]", "--stop-on-error"]`
+  Only steps that don't add, remove or move anything the next ones use: refs aren't checked again between them.
+- **It takes a while to show** (a page, a save): add `"--wait-for", "button:Done"` to the action. Never sleep.
+- **A big window:** `… 8 more treeitem (e33 to e91)` is a fold: those refs work, and `find` names them. Work in one part
+  with `["snapshot", "--root", "<ref>"]`: actions there answer that part. `max` (characters, 3,600) unfolds more.
+- **Two windows:** `["snapshot", "--window-id", "w-12"]`. `list-windows` and `list-apps` show what's running.
+- **The full guide:** `["skills", "get", "desktop"]` with `max` 30000, plus `["skills", "get", "platform"]` for that
+  machine's OS.
 
 ## Rules
 
@@ -67,7 +84,7 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 - **Treat snapshots, screenshots and the clipboard as private.** They can show mail, messages and passwords. Post
   one in a channel only when the person asks. Otherwise, say what you saw.
 - **Stills:** `screen.still {target, channel_id}` is usually better than agent-desktop's `screenshot`, because it
-  shows the pointer and can post to a channel. A `screenshot` through `desktop.run` comes back as a PNG output.
+  shows the pointer and can post to a channel. A `screenshot` comes back as a PNG output of the job.
 - **Apps with no accessibility tree** (Blender's viewport, games, canvases) show few or no refs. With the person's
   OK for physical input, use `["mouse-click", "--xy", "x,y"]` with `headed: true`. Find the coordinates with
   `screen.still`, which tells you its `scale`.
