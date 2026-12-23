@@ -68,6 +68,8 @@ pub struct Target {
     pub near: Arc<[String]>,
     /// `near` is a page's or the whole window's: it doesn't say which one this is, and changes by itself.
     pub page: bool,
+    /// It's in a row: one of a list, even when nothing else in the window has its name.
+    pub row: bool,
     /// It's in a row that nothing read here tells from another row.
     pub unknown: bool,
     /// What's selected in the window, for a button outside the rows: a toolbar's Delete is to that.
@@ -91,6 +93,17 @@ impl Target {
     /// This element in another look at the window: None when it's gone, there are two, or it can't be told.
     pub fn found(&self, all: &[Target]) -> Option<Target> {
         self.only(all, Target::same)
+    }
+
+    /// This element, when only the words beside it changed, as Calculator's display does with each key: one outside
+    /// the rows, the only one with its role and name in both looks, that `allow` names for `a`. A press `allow` would
+    /// let through one look later anyway, so a batch needn't stop for it.
+    pub fn named(&self, a: &Action, was: &[Target], now: &[Target], allow: &[Allow]) -> Option<Target> {
+        let alike = |t: &&Target| (&t.role, &t.name) == (&self.role, &self.name);
+        let t = now.iter().find(|t| alike(t) && t.within == self.within)?;
+        let lone = !self.row && !t.row && was.iter().filter(alike).count() == 1;
+        // `Allowed` is only for one with no other like it `now`
+        (lone && check(a, t, now, allow) == Verdict::Allowed).then(|| t.clone())
     }
 
     fn only(&self, all: &[Target], is: fn(&Target, &Target) -> bool) -> Option<Target> {
@@ -314,6 +327,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 within: within.clone(),
                 near,
                 page,
+                row: around.row,
                 unknown: around.unknown,
                 selected: chosen,
                 around: print,
@@ -586,6 +600,7 @@ mod tests {
             within: vec![],
             near: Arc::new([]),
             page: false,
+            row: false,
             unknown: false,
             selected: Arc::new([]),
             around: 0,

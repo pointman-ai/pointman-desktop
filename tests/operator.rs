@@ -193,6 +193,94 @@ fn one_of_several_alike_isnt_asked_about() {
     assert!(mind.1[1].contains("doesn't tell it from others like it"), "{:?}", mind.1);
 }
 
+/// A calculator: the display is text beside every key, and changes with each press.
+#[derive(Default)]
+struct Keys {
+    /// Its keys, by name.
+    keys: Vec<&'static str>,
+    /// Each key sits in a row of a list.
+    rows: bool,
+    /// The last key goes with the first press.
+    shrinks: bool,
+    pressed: Vec<&'static str>,
+}
+
+impl Desk for Keys {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            let key = |(i, name): (usize, &&str)| {
+                let key = json!({"role": "button", "name": name, "ref_id": format!("@s1:e{}", i + 1)});
+                let row =
+                    json!({"role": "row", "children": [{"role": "statictext", "name": self.pressed.join("")}, key]});
+                if self.rows {
+                    row
+                } else {
+                    key
+                }
+            };
+            let mut all: Vec<Value> = self.keys.iter().enumerate().map(key).collect();
+            all.insert(0, json!({"role": "statictext", "value": format!("shows {}", self.pressed.join(""))}));
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Keys", "complete": true,
+                "window": {"id": "w-1", "title": "Keys"}, "snapshot_id": "s1", "tree": {"role": "window",
+                "name": "Keys", "children": [{"role": "group", "children": all}]}}}));
+        }
+        let i: usize = args[1].rsplit('e').next().unwrap().parse()?;
+        self.pressed.push(self.keys[i - 1]);
+        if std::mem::take(&mut self.shrinks) {
+            self.keys.pop();
+        }
+        Ok(json!({"ok": true, "command": args[0], "data": {}}))
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+/// Presses e1, then e2, in one reply, with an `allow` for every key but `unnamed`.
+fn two_keys(mut desk: Keys, unnamed: &str, more: Vec<Value>) -> (Vec<&'static str>, End) {
+    let named = desk.keys.iter().filter(|k| **k != unnamed);
+    let allow: Vec<Value> = named.map(|k| json!({"action": "click", "role": "button", "name": k})).collect();
+    let mut replies = vec![json!({"actions": [["click", "e1"], ["click", "e2"]]})];
+    replies.extend(more);
+    let until = Instant::now() + Duration::from_secs(20);
+    let r = operator::run(&mut desk, &mut Script(replies, vec![]), &goal(json!(allow)), until, None).unwrap();
+    (desk.pressed, r.end)
+}
+
+#[test]
+fn keys_the_call_named_go_in_one_batch_as_the_display_changes() {
+    let (pressed, _) = two_keys(Keys { keys: vec!["4", "8"], ..Default::default() }, "", vec![]);
+    assert_eq!(pressed, ["4", "8"]);
+    let (pressed, end) = two_keys(Keys { keys: vec!["4", "8"], ..Default::default() }, "8", vec![]);
+    assert_eq!(pressed, ["4"], "8 isn't in allow");
+    assert!(matches!(end, End::Stuck(_)), "and it's looked at again before the person is asked: {end:?}");
+}
+
+#[test]
+fn two_with_the_same_name_still_stop_the_batch() {
+    let (pressed, _) = two_keys(Keys { keys: vec!["4", "8", "8"], ..Default::default() }, "", vec![]);
+    assert_eq!(pressed, ["4"], "which 8?");
+    let one_left = Keys { keys: vec!["4", "8", "8"], shrinks: true, ..Default::default() };
+    assert_eq!(two_keys(one_left, "", vec![]).0, ["4"], "the 8 that's left may be the other one");
+}
+
+#[test]
+fn a_button_in_a_row_still_stops_the_batch() {
+    let (pressed, _) = two_keys(Keys { keys: vec!["4", "8"], rows: true, ..Default::default() }, "", vec![]);
+    assert_eq!(pressed, ["4"], "its row's words changed: it may be another row's");
+}
+
+#[test]
+fn send_buy_and_delete_still_ask_when_the_call_named_them() {
+    for name in ["Send", "Buy", "Delete"] {
+        let again = vec![json!({"actions": [["click", "e2"]]})];
+        let (pressed, end) = two_keys(Keys { keys: vec!["4", name], ..Default::default() }, "", again);
+        assert_eq!(pressed, ["4"], "{name}");
+        assert!(matches!(end, End::NeedsApproval(_)), "{name}: {end:?}");
+    }
+}
+
 /// The outline would show both as `a b`, and a model that can't see its own line break does it again.
 #[test]
 fn a_fields_lines_are_shown_as_they_are() {

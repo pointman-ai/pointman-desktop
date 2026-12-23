@@ -222,7 +222,7 @@ impl Loop<'_> {
         let found = if now.lines == seen.lines {
             now.targets.get(i).filter(|n| n.same(t)).cloned()
         } else {
-            t.found(&now.targets)
+            t.found(&now.targets).or_else(|| t.named(a, &seen.targets, &now.targets, &self.goal.allow))
         };
         let Some(t) = found else {
             return Ok(Did::Not(format!("{} isn't there any more, or there's more than one like it now", said(a, t))));
