@@ -89,3 +89,28 @@ fn operates_textedit() {
     }
     assert_eq!(passed, runs, "runs that really reached the goal");
 }
+
+/// On a real window, a setting the call didn't name stops, untouched, and a yes does that one: as `operates_textedit`.
+#[test]
+#[ignore]
+fn stops_for_a_yes_in_textedit() {
+    let node = StandIn::new(env!("CARGO_MANIFEST_DIR"))
+        .binary(env!("CARGO_BIN_EXE_desktop"))
+        .settings(json!({"cursor": false}))
+        .machine("live")
+        .start()
+        .unwrap();
+    let dir = std::env::var("OPERATE_DIR").map_or_else(|_| std::env::temp_dir(), std::path::PathBuf::from);
+    let name = format!("operate-yes-{}.rtf", std::process::id());
+    std::fs::write(dir.join(&name), "{\\rtf1\\ansi Draft line}").unwrap();
+    std::process::Command::new("open").args(["-g", "-a", "TextEdit"]).arg(dir.join(&name)).status().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let go = |p| node.run_timeout("desktop.operate", p, std::time::Duration::from_secs(60)).unwrap().result;
+    let r = go(json!({"goal": "Align centre is on", "app": "TextEdit", "window": name, "max_seconds": 40}));
+    println!("{}", r["text"]);
+    assert_eq!((&r["state"], &r["approve"]["role"]), (&json!("needs_approval"), &json!("checkbox")), "{r}");
+    let r = go(json!({"resume": r["resume"], "max_seconds": 40}));
+    println!("{}", r["text"]);
+    assert_eq!(r["state"], "done", "{r}");
+    assert!(r["proof"].to_string().contains("[checked]"), "{r}");
+}

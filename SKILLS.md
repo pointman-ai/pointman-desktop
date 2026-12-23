@@ -52,6 +52,20 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
   An `error` is an answer to branch on: read its `code` and `disposition`. A job only fails when agent-desktop
   couldn't run at all.
 
+## Hand over a goal
+
+`desktop_operate {goal, app, agent}` works at a goal in one window by itself and answers once. Use it when you know what
+should be true at the end; click yourself when you need to see each step.
+
+- **Say the end, exactly:** "The document's text is exactly 'Lunch at 1', and it is centred". It only knows the goal.
+- **Two windows open:** give `window`, its title.
+- **`allow`** names a change your person already asked for: `{"action": "click", "role": "checkbox", "name": "bold"}`,
+  as a snapshot has them. Never add one they didn't ask for.
+- **`needs_approval`:** nothing was done. Show your person the exact action and ask. Only after their yes, call again
+  with `resume`. A yes covers that one action. Without one, leave it.
+- **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
+- It refuses password fields, and presses no keys.
+
 ## Rules
 
 - **Headless first.** A ref action goes through the accessibility API. It doesn't move the pointer, take focus or
