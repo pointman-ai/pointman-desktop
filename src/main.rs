@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
-use desktop::looks::{self, Looks};
+use desktop::looks::{self, Looks, Now};
 use desktop::{install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
@@ -298,7 +298,11 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
 
 /// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
 fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
-    let (mut answer, shot) = call_and_post(x, job, &asked(x, job)?)?;
+    let asked = asked(x, job)?;
+    lock(&x.looks).acting(&asked.agent, &asked.args);
+    let (mut answer, shot) = call_and_post(x, job, &asked)?;
+    // a ref from here may be used in a step
+    lock(&x.looks).keep(&asked.agent, &asked.args, &answer["data"], true);
     let text = cli::summary(&answer);
     let size = answer.to_string().len();
     if size > ANSWER_MAX {
@@ -321,8 +325,14 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 /// the result's `text`), with the error's code and disposition to branch on. An action's answer has what it changed.
 fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
-    let asked = asked(x, job)?;
-    let (env, _) = call_and_post(x, job, &asked)?;
+    let mut asked = asked(x, job)?;
+    let env = match newest_refs(x, job, &mut asked)? {
+        Some(refused) => refused,
+        None => {
+            lock(&x.looks).acting(&asked.agent, &asked.args);
+            call_and_post(x, job, &asked)?.0
+        }
+    };
     let mut text = outline::answer(&env, max);
     if looks::wanted(&env) {
         if let Some(seen) = look_after(x, job, &asked, &env, max)? {
@@ -330,9 +340,9 @@ fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
         }
     }
     let mut looks = lock(&x.looks);
-    looks.keep(&asked.agent, &asked.args, &env["data"]);
+    looks.keep(&asked.agent, &asked.args, &env["data"], true);
     for r in env["data"]["results"].as_array().into_iter().flatten() {
-        looks.keep(&asked.agent, &[], &r["data"]);
+        looks.keep(&asked.agent, &[], &r["data"], true);
     }
     drop(looks);
     let mut out = json!({"ok": env["ok"], "text": text, "machine": x.h.machine()});
@@ -340,6 +350,45 @@ fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
         out["error"] = json!({"code": env["error"]["code"], "disposition": env["error"]["disposition"]});
     }
     Ok(out)
+}
+
+/// Each older ref in what was asked becomes the newest look's ref for the same line: the app may have used its element
+/// for another row since. When no one line is it, nothing is to be run: what to answer instead, as agent-desktop would
+/// a stale ref.
+fn newest_refs(x: &Ext, job: &Job, asked: &mut Asked) -> anyhow::Result<Option<Value>> {
+    if cli::scoped(&asked.args) {
+        return Ok(None);
+    }
+    let mut to = HashMap::new();
+    for r in looks::refs(&asked.args) {
+        let mut now = lock(&x.looks).now(&r);
+        if let Now::Look(look) = &now {
+            let seen = call(x, job, asked, &look.again())?;
+            let mut looks = lock(&x.looks);
+            looks.keep(&asked.agent, &look.again(), &seen["data"], false);
+            now = looks.now(&r);
+        }
+        let (what, how) = match now {
+            Now::Ref(new) => {
+                to.insert(r, new);
+                continue;
+            }
+            Now::Gone(None) => (
+                "is from before the last action, or a look no longer kept".to_string(),
+                "Take a snapshot and use its ref",
+            ),
+            Now::Gone(Some(was)) => (
+                format!("was `{was}`, and can't be told for sure now"),
+                "Use its new ref, from the window as it is now",
+            ),
+            Now::Look(_) => ("is in a window that can't be read now".to_string(), "Take a snapshot and use its ref"),
+        };
+        return Ok(Some(json!({"ok": false, "command": asked.args[0], "error": {"code": "STALE_REF",
+            "message": format!("{r} {what}, so nothing was done."), "suggestion": how,
+            "disposition": {"delivery": "not_delivered"}}})));
+    }
+    asked.args = looks::with_refs(&asked.args, &to);
+    Ok(None)
 }
 
 /// What an action did to its window: the same look again, answered as what changed. None when nobody has looked at
@@ -371,7 +420,7 @@ fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> any
         std::thread::sleep(SETTLE);
     };
     let mut text = if seen["ok"] == true {
-        lock(&x.looks).keep(&asked.agent, &look.again(), &seen["data"]);
+        lock(&x.looks).keep(&asked.agent, &look.again(), &seen["data"], true);
         looks::after(before.as_deref(), &seen["data"], max)
     } else {
         format!("The window after it: {}", cli::summary(&seen))

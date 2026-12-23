@@ -49,7 +49,14 @@ case "$1" in
     esac;;
   cursor-overlay) echo '{"ok":true,"command":"cursor-overlay","version":"2.5","data":{"cursor_overlay":{"enabled":true}}}';;
   snapshot)
-    if [ -f "$here/clicked" ]; then echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s2","ref_count":4,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s2:e1"},{"role":"button","name":"Forward","ref_id":"@s2:e2"}]}}}'
+    if [ -f "$here/list" ]; then
+      n=$(( $(cat "$here/looks" 2>/dev/null || echo 0) + 1 )); echo $n > "$here/looks"
+      e=0; rows=""
+      for r in $(cat "$here/list"); do
+        rows="$rows,{\"role\":\"row\",\"name\":\"$r\",\"children\":[{\"role\":\"button\",\"name\":\"Delete\",\"ref_id\":\"@l$n:e$((e += 1))\"}]}"
+      done
+      printf '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"People"},"snapshot_id":"l%s","tree":{"role":"window","children":[%s]}}}\n' "$n" "${rows#,}"
+    elif [ -f "$here/clicked" ]; then echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s2","ref_count":4,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s2:e1"},{"role":"button","name":"Forward","ref_id":"@s2:e2"}]}}}'
     else echo '{"ok":true,"command":"snapshot","version":"2.5","data":{"app":"Finder","window":{"id":"w-1","title":"Downloads"},"snapshot_id":"s1","ref_count":3,"tree":{"role":"window","children":[{"role":"button","name":"Back","ref_id":"@s1:e1"}]}}}'; fi;;
   big) printf '{"ok":true,"command":"snapshot","version":"2.5","data":{"pad":"%s"}}\n' "$(head -c 700000 /dev/zero | tr '\0' 'x')";;
   click) touch "$here/clicked"; echo '{"ok":true,"command":"click","version":"2.5","data":{"disposition":{"delivery":"delivered","retry":"unsafe"}}}';;
@@ -105,6 +112,11 @@ impl Fake {
     /// The session `id` has ended, as another caller or `session gc` would.
     pub fn end(&self, id: &str) {
         std::fs::write(self.dir.path().join("ended"), id).unwrap();
+    }
+
+    /// Its window is a list with these rows, each with a Delete button.
+    pub fn list(&self, rows: &str) {
+        std::fs::write(self.dir.path().join("list"), rows).unwrap();
     }
 
     /// macOS hasn't given the node Accessibility.

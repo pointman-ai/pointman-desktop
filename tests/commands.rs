@@ -82,6 +82,34 @@ fn an_action_answers_what_it_changed() {
 }
 
 #[test]
+fn an_older_ref_acts_on_its_own_row_or_not_at_all() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+    let clicked = || fake.calls_of("click").iter().map(|c| c.args.last().unwrap().clone()).collect::<Vec<_>>();
+    fake.list("Ann Bob Cat Dan Eve Fay");
+    step(json!(["snapshot", "--app", "Finder"]));
+    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    // the list used its rows' elements again, one down: agent-desktop would press the new row's
+    fake.list("NEW Ann Bob Cat Dan Eve Fay");
+    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    step(json!(["click", "@l1:e1"]));
+    assert_eq!(clicked().len(), 1);
+    assert!(clicked()[0].ends_with(":e2"), "Ann's Delete is the second now: {:?}", clicked());
+
+    fake.list("NEW Bob Cat Dan Eve Fay");
+    step(json!(["press", "delete", "--app", "Finder"]));
+    let r = step(json!(["click", "@l1:e1"]));
+    assert_eq!((&r["ok"], &r["error"]["code"]), (&json!(false), &json!("STALE_REF")));
+    assert_eq!(r["error"]["disposition"]["delivery"], "not_delivered");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.contains("nothing was done") && text.contains("row NEW\n e1 button Delete\nrow Bob"), "{text}");
+    let r = step(json!(["click", "@gone:e1"]));
+    assert_eq!(r["error"]["code"], "STALE_REF", "a look nobody here took");
+    assert_eq!(clicked().len(), 1, "and neither was sent");
+}
+
+#[test]
 fn every_agent_has_its_own_cursor_in_one_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
