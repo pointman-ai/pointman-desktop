@@ -450,3 +450,15 @@ fn no_sign_in_is_said_plainly() {
     let e = node.run("desktop.operate", json!({"goal": "x"})).unwrap_err().to_string();
     assert!(e.contains("app is missing"), "{e}");
 }
+
+#[test]
+fn a_name_the_model_retyped_is_still_the_same_name() {
+    for (key, typed) in
+        [("Don\u{2019}t Save", "Don't Save"), ("Save As\u{2026}", "Save As..."), ("\u{200e}Mute", "Mute")]
+    {
+        assert_eq!(reply_to(&[key], json!([["click", typed, at(1)]])).0, [key], "{typed}");
+    }
+    for (key, typed) in [("Save As\u{2026}", "Save As"), ("Don\u{2019}t Save", "Save")] {
+        assert!(reply_to(&[key], json!([["click", typed, at(1)]])).0.is_empty(), "{typed} isn't {key}");
+    }
+}

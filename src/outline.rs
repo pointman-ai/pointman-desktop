@@ -68,17 +68,19 @@ impl Line {
         s
     }
 
-    /// Whether `said` is its name as `fit` shows it, whole or cut short, or its role when it has none.
+    /// Whether `said` is its name as `fit` shows it, whole or cut short, or its role when it has none. A name typed
+    /// again with plain punctuation (`plain`) is still the same name.
     pub fn is_called(&self, said: &str) -> bool {
-        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = plain(said);
         let named = Line { value: String::new(), ..self.clone() };
         let all = named.words(clip);
-        if self.name.is_empty() {
-            return said == all || said == self.role;
+        let name = plain(&self.name);
+        if name.is_empty() {
+            return said == plain(&all) || said == self.role;
         }
         let role = all.chars().count() - clip(&self.name, WORDS).chars().count();
-        let shown = |words: usize| clip(&all, words).chars().skip(role).collect::<String>();
-        said == self.name || TRIES.iter().any(|(words, _)| said == shown(*words))
+        let shown = |words: usize| plain(&clip(&all, words).chars().skip(role).collect::<String>());
+        said == name || TRIES.iter().any(|(words, _)| said == shown(*words))
     }
 
     fn show(&self, words: usize) -> String {
@@ -90,6 +92,22 @@ impl Line {
         let at = self.at.as_deref().map(|r| format!("{r} ")).unwrap_or_default();
         format!("{}{at}{words}{}", " ".repeat(self.depth), self.state)
     }
+}
+
+/// `s` as a model types it again: straight quotes, `…` as three dots, one space between words, and none of the marks
+/// that only set the text's direction, which nobody sees.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\u{2018}' | '\u{2019}' => out.push('\''),
+            '\u{201c}' | '\u{201d}' => out.push('"'),
+            '…' => out.push_str("..."),
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            c => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn words(v: &Value) -> String {
@@ -377,6 +395,39 @@ mod tests {
             assert!(!l.is_called(not), "{not}");
         }
         assert!(!line("8").is_called("9") && !line("8").is_called("") && !line("").is_called("9"));
+    }
+
+    #[test]
+    fn a_name_typed_with_plain_punctuation_is_the_same_name() {
+        let called = |name: &str, said: &str| {
+            Line { role: "button".into(), name: name.into(), ..Default::default() }.is_called(said)
+        };
+        for (name, said) in [
+            ("Don\u{2019}t Save", "Don't Save"),
+            ("Don't Save", "Don\u{2019}t Save"),
+            ("Open \u{201c}a.txt\u{201d}", "Open \"a.txt\""),
+            ("Save As…", "Save As..."),
+            ("\u{200e}Mute", "Mute"),
+            ("\u{2068}Ada\u{2069} \u{200f} Lee", "Ada Lee"),
+            ("\u{200e}", "button"),
+        ] {
+            assert!(called(name, said), "{name:?} is {said:?}");
+        }
+        let long = "Quarterly report for the whole company and everyone who works with it, in three parts and more";
+        let cut = clip(long, WORDS);
+        assert!(cut.ends_with('…') && called(long, &cut.replace('…', "...")), "{cut}");
+        for (name, said) in [
+            ("Save As…", "Save As"),
+            ("Save As", "Save As..."),
+            ("Save As…", "Save As.."),
+            ("Don\u{2019}t Save", "Dont Save"),
+            ("Don\u{2019}t Save", "don't save"),
+            ("Don\u{2019}t Save", "Save"),
+            ("\u{200e}", ""),
+            ("\u{200e}Mute", ""),
+        ] {
+            assert!(!called(name, said), "{name:?} isn't {said:?}");
+        }
     }
 
     #[test]
