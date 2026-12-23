@@ -47,10 +47,12 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
    `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
    `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
 3. **Read what changed in the same answer:** `-` lines are gone, `+` lines are new, with the new snapshot's refs. Every
-   other ref you have still works: it's checked against the window as it is now, and sent only when it's surely the
-   same element. Go straight to the next action: no snapshot in between. A line with neither mark
+   other ref you have still works: after an action here, an older ref is checked against the window again, and sent only
+   when it's surely the same element. Go straight to the next action: no snapshot in between. A line with neither mark
    didn't change: it's the row the change is in. When alike rows can't be told apart, or some moved, you get the whole
    window instead.
+   **A window that changes by itself** (new mail, a chat, a live list) isn't checked for that: a ref can then press
+   another row's button. Take a new snapshot there just before you act, and use its refs.
 4. **`Nothing changed`** doesn't prove the action failed. Check before you repeat it, or you click, type or send twice.
    After an error, retry only when it says `Retry: safe`. `STALE_REF` means nothing was done, and comes with
    the whole window again: use its refs.
