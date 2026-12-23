@@ -47,17 +47,21 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
    `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
    `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
 3. **Read what changed in the same answer:** `-` lines are gone, `+` lines are new, with the new snapshot's refs. Every
-   other ref you have still works. Go straight to the next action: no snapshot in between. A line with neither mark
+   other ref you have still works: it's checked against the window as it is now, and sent only when it's surely the
+   same element. Go straight to the next action: no snapshot in between. A line with neither mark
    didn't change: it's the row the change is in. When alike rows can't be told apart, or some moved, you get the whole
    window instead.
 4. **`Nothing changed`** doesn't prove the action failed. Check before you repeat it, or you click, type or send twice.
-   After an error, retry only when it says `Retry: safe`. `STALE_REF` comes with the whole window again: use its refs.
+   After an error, retry only when it says `Retry: safe`. `STALE_REF` means nothing was done, and comes with
+   the whole window again: use its refs.
 
 **Faster still:**
 
 - **You know the name:** `["find", "--app", "<App>", "--role", "button", "--name", "Save"]` instead of a snapshot.
+  Its refs are good until the next action.
 - **You know the next steps:** send them in one `batch`, and read each step's line:
   `["batch", "[{\"command\":\"set-value\",\"args\":{\"ref_id\":\"<ref>\",\"value\":\"Ada\"}},{\"command\":\"click\",\"args\":{\"ref_id\":\"<ref>\"}}]", "--stop-on-error"]`
+  Only steps that don't add, remove or move anything the next ones use: refs aren't checked again between them.
 - **It takes a while to show** (a page, a save): add `"--wait-for", "button:Done"` to the action. Never sleep.
 - **A big window:** `… 8 more treeitem (e33 to e91)` is a fold: those refs work, and `find` names them. Work in one part
   with `["snapshot", "--root", "<ref>"]`: actions there answer that part. `max` (characters, 3,600) unfolds more.
