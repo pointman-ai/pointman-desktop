@@ -528,12 +528,14 @@ pub struct Pending {
     fields: Vec<Field>,
     /// The window told this element from every other when the yes was asked for.
     pub certain: bool,
+    /// What the model had listed to do after it.
+    pub next: Vec<Action>,
 }
 
 impl Pending {
     pub fn new(action: Action, target: Target, why: String, all: &[Target]) -> Pending {
         let certain = target.only(all, Target::same_for_a_yes).is_some();
-        Pending { action, target, why, fields: fields(all), certain }
+        Pending { action, target, why, fields: fields(all), certain, next: Vec::new() }
     }
 
     /// The approved element in the window as it is now; an error says what changed since the yes was asked for.

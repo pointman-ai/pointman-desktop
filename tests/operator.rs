@@ -132,6 +132,8 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     assert!(matches!(r.end, End::NeedsApproval(_)), "{:?}", r.end);
     assert_eq!(chat.sent, ["hi"]);
     assert!(shown[0].contains("The person agreed to this, and it's done, once: click button Send"), "{shown:?}");
+    let plan = r#"You had planned to do this after it, in this order: [["set","Message","more"]]."#;
+    assert!(shown[0].contains(plan), "the rest of the batch is told again: {shown:?}");
 }
 
 /// A list that reuses its rows, as a Mac table does: an old ref presses whatever is in that row now.
