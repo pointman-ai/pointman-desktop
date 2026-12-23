@@ -49,7 +49,9 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   physical input asked for where it's off.
 - **Screenshots are posted, not answered.** A `screenshot` without a path comes back as a PNG output, and the
   answer names it instead of carrying base64. It's named after its job (`screenshot-173371.png`), so each one is a
-  board file of its own. A file it writes where it ran (`screenshot … out.png`) is posted too, under its own name.
+  board file of its own. A Retina one is posted at the screen's own size (half its width and height), so the node
+  needn't re-encode it. A file it writes where it ran (`screenshot … out.png`) is posted too, under its own name and
+  with every pixel.
 - **A huge answer goes back as a file.** Over 512 KB, the full JSON is posted as a document, named after its job too.
 - **Deadlines:** each call has 60 s unless `timeout` says otherwise (at most 600). It can be cancelled, which kills
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
