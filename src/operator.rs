@@ -33,9 +33,9 @@ const SETTLE: Duration = Duration::from_millis(150);
 
 const RULES: &str = r#"You operate one window of a desktop app to reach a goal. Each turn you get its elements, one a line: ref, role, name, = value, [states]. Indented elements are inside the one above.
 Reply with ONLY a JSON object, no prose, no code fence:
-{"actions":[["click","kf","Save"],["set","wz","Message","the text"]]}
-Actions: click (also turns a checkbox on or off), expand, collapse, focus, scroll, clear, each with a ref and a name; set (replaces a field's whole text), type (adds text) and select (picks a choice), each with a ref, a name and a text; ["more"] shows a shortened window in full.
-- The name is the element's own, exactly as its line shows it, or its role when it has none. When the ref on that line isn't the one you gave, nothing is done.
+{"actions":[["click","Save","kf"],["set","Message","wz","the text"]]}
+Actions: click (also turns a checkbox on or off), expand, collapse, focus, scroll, clear, each with a name and a ref; set (replaces a field's whole text), type (adds text) and select (picks a choice), each with a name, a ref and a text; ["more"] shows a shortened window in full.
+- The name is the element's own, exactly as its line shows it, or its role when it has none. The ref is the one on that line: when the two don't match, nothing is done.
 - List every action you can already decide on this screen, in order, ending with one that changes the screen. Use only refs from the latest screen.
 - When the latest screen shows the goal is met: {"done":true,"summary":"one short sentence","proof":["kf"]}, with the refs that show it. Never in the same reply as actions.
 - When you can't go on: {"stuck":"why, in one sentence"}.
@@ -221,13 +221,14 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
         .take(BATCH)
         .map(|a| {
             let get = |i: usize| a.get(i).and_then(Value::as_str).map(String::from);
-            let verb = get(0).ok_or("an action is a list: [\"click\", \"kf\", \"Save\"]")?;
-            let (at, name) = (get(1).unwrap_or_default(), get(2).unwrap_or_default());
-            if verb != "more" && name.is_empty() {
-                return Err(format!("{} needs a ref, then the name on its line", clip(&verb, 20)));
+            let verb = get(0).ok_or("an action is a list: [\"click\", \"Save\", \"kf\"]")?;
+            // the name comes first: a model that has written a ref copies the name off its line, right or wrong
+            let (name, at) = (get(1).unwrap_or_default(), get(2).unwrap_or_default());
+            if verb != "more" && (name.is_empty() || at.is_empty()) {
+                return Err(format!("{} needs a name, then the ref on its line", clip(&verb, 20)));
             }
             if gate::WITH_TEXT.contains(&verb.as_str()) && get(3).is_none() {
-                return Err(format!("{verb} needs a ref, a name, then a text"));
+                return Err(format!("{verb} needs a name, a ref, then a text"));
             }
             Ok(Action { at, name, text: get(3), verb })
         })
@@ -404,7 +405,7 @@ pub fn run(
                 continue;
             }
             match lp.act(a, &seen)? {
-                Did::Ok => step.did.push(format!("{} {} {}", a.verb, a.at, clip(&a.name, 60))),
+                Did::Ok => step.did.push(format!("{} {} {}", a.verb, clip(&a.name, 60), a.at)),
                 Did::Not(why) => {
                     note = format!("Stopped at {} {}: {why}.\n", clip(&a.verb, 20), clip(&a.at, 40));
                     break;
