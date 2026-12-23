@@ -95,7 +95,8 @@ fn walk(v: &Value, depth: usize, in_ref: bool, above: &str, snapshot: &str, out:
             // a nameless group you can press: kept only when nothing else stands for it
             holder && nameless && (in_ref || !children.is_empty())
         } else {
-            nameless || (holder && name == above) || (label && above.contains(name.trim_end_matches('…')))
+            let says_more = !value.is_empty() && value != name;
+            nameless || (!says_more && ((holder && name == above) || (label && repeats(&name, above))))
         };
     if !skip {
         out.push(Line::new(v, depth, snapshot));
@@ -104,6 +105,25 @@ fn walk(v: &Value, depth: usize, in_ref: bool, above: &str, snapshot: &str, out:
     for c in children {
         walk(c, depth + usize::from(!skip), in_ref || (has_ref && !skip), above, snapshot, out);
     }
+}
+
+/// Whether a label only says again what's `above` it: the same, or whole words of it. A number has to be all of it: the
+/// 1 under "channel-1" is its unread count.
+fn repeats(name: &str, above: &str) -> bool {
+    if name == above {
+        return true;
+    }
+    let (stem, cut) = match name.strip_suffix('…') {
+        Some(stem) => (stem, true),
+        None => (name, false),
+    };
+    if !stem.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    above
+        .match_indices(stem)
+        .any(|(i, _)| edge(above[..i].chars().next_back()) && (cut || edge(above[i + stem.len()..].chars().next())))
 }
 
 /// `lines` in at most `max` characters: runs of alike siblings are folded first, then the end is cut.
@@ -257,6 +277,27 @@ mod tests {
              toolbar Main\n e1 button Back [disabled]\n e2 checkbox Mute [checked]\ne3 treeitem news\ne5 group\n\
              e6 textfield Message = hi there\ntext 3 new\ne7 list (40 inside)"
         );
+    }
+
+    #[test]
+    fn a_label_is_left_out_only_when_it_says_nothing_more() {
+        let under = |role: &str, above: &str, label: Value| {
+            let env = snap(json!([{"role": role, "name": above, "children": [label]}]));
+            answer(&env, 4000).lines().skip(1).collect::<Vec<_>>().join("|")
+        };
+        let text = |name: &str| json!({"role": "statictext", "name": name});
+        assert_eq!(under("treeitem", "channel-10", text("1")), "treeitem channel-10| text 1");
+        assert_eq!(under("treeitem", "channel-1", text("1")), "treeitem channel-1| text 1");
+        assert_eq!(under("button", "Renewals", text("new")), "button Renewals| text new");
+        for same in ["news, 3 unread", "news", "3 unread", "news, 3 unr…"] {
+            assert_eq!(under("treeitem", "news, 3 unread", text(same)), "treeitem news, 3 unread", "{same}");
+        }
+        for role in ["statictext", "group"] {
+            let shown = if role == "group" { "group" } else { "text" };
+            let status = |value: &str| json!({"role": role, "name": "Status", "value": value});
+            assert_eq!(under("group", "Status", status("Failed")), format!("group Status| {shown} Status = Failed"));
+            assert_eq!(under("group", "Status", status("Status")), "group Status");
+        }
     }
 
     #[test]
