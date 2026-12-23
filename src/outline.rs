@@ -68,6 +68,19 @@ impl Line {
         s
     }
 
+    /// Whether `said` is its name as `fit` shows it, whole or cut short, or its role when it has none.
+    pub fn is_called(&self, said: &str) -> bool {
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = Line { value: String::new(), ..self.clone() };
+        let all = named.words(clip);
+        if self.name.is_empty() {
+            return said == all || said == self.role;
+        }
+        let role = all.chars().count() - clip(&self.name, WORDS).chars().count();
+        let shown = |words: usize| clip(&all, words).chars().skip(role).collect::<String>();
+        said == self.name || TRIES.iter().any(|(words, _)| said == shown(*words))
+    }
+
     fn show(&self, words: usize) -> String {
         self.with(&clip(&self.words(clip), words))
     }
@@ -246,7 +259,16 @@ pub fn answer(env: &Value, max: usize) -> String {
 
 /// A snapshot's first line: the app, its window, and how its refs are written.
 pub fn head(d: &Value) -> String {
-    let id = d["snapshot_id"].as_str().unwrap_or_default();
+    let refs = refs(d["snapshot_id"].as_str().unwrap_or_default());
+    format!("{}. {refs}{}", window(d), missing(d))
+}
+
+/// The same without the refs, for a reader who is given others.
+pub fn title(d: &Value) -> String {
+    format!("{}.{}", window(d), missing(d))
+}
+
+fn window(d: &Value) -> String {
     let mut s = d["app"].as_str().unwrap_or("window").to_string();
     if let Some(title) = d["window"]["title"].as_str().filter(|t| !t.is_empty()) {
         s.push_str(&format!(", {}", clip(title, WORDS)));
@@ -254,11 +276,15 @@ pub fn head(d: &Value) -> String {
     if let Some(w) = d["window"]["id"].as_str() {
         s.push_str(&format!(" ({w})"));
     }
-    s.push_str(&format!(". {}", refs(id)));
-    if d["complete"] == false || d["truncated"] == true {
-        s.push_str(" Incomplete: what's missing here may still be in the window.");
-    }
     s
+}
+
+fn missing(d: &Value) -> &'static str {
+    if d["complete"] == false || d["truncated"] == true {
+        " Incomplete: what's missing here may still be in the window."
+    } else {
+        ""
+    }
 }
 
 fn refs(snapshot: &str) -> String {
@@ -334,6 +360,23 @@ mod tests {
         );
         let all = answer(&env, 100_000);
         assert!(all.contains("e200 row Row 200") && !all.contains("Shortened"), "{all}");
+    }
+
+    #[test]
+    fn an_element_is_called_what_its_line_shows() {
+        let line = |name: &str| Line { role: "row".into(), name: name.into(), value: "9".into(), ..Default::default() };
+        let long = "Quarterly report for the whole company and everyone who works with it, in three parts and more";
+        let l = line(long);
+        for (words, _) in TRIES {
+            let shown = l.show(words);
+            let name = shown.trim_start_matches("row ").split(" = ").next().unwrap();
+            assert!(l.is_called(name), "{name}");
+        }
+        assert!(l.is_called(long) && line("8").is_called(" 8 ") && line("").is_called("row"));
+        for not in ["", "…", "Q…", "Quarterly", "row", "Quarterly report for the whole country…"] {
+            assert!(!l.is_called(not), "{not}");
+        }
+        assert!(!line("8").is_called("9") && !line("8").is_called("") && !line("").is_called("9"));
     }
 
     #[test]

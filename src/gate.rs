@@ -372,8 +372,10 @@ pub fn targets(data: &Value) -> Vec<Target> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     pub verb: String,
-    /// `e12`, of the look it was shown.
+    /// Its ref (`operator::code`), of the look it was shown.
     pub at: String,
+    /// What the model says it's called: it has to be what `at` is.
+    pub name: String,
     pub text: Option<String>,
 }
 
@@ -608,7 +610,7 @@ mod tests {
     }
 
     fn act(verb: &str, text: Option<&str>) -> Action {
-        Action { verb: verb.into(), at: "e1".into(), text: text.map(Into::into) }
+        Action { verb: verb.into(), at: "kf".into(), name: String::new(), text: text.map(Into::into) }
     }
 
     fn verdict(verb: &str, t: &Target, allow: &[Allow]) -> Verdict {
