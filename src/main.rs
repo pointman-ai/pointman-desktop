@@ -429,10 +429,10 @@ fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> any
     let mut before = None;
     let counted =
         env["data"]["details"]["witness_diff"].as_array().is_some_and(|w| w.iter().any(|d| d == "window_count"));
-    // what it did is known already, or agent-desktop has waited for it: nothing to wait for
+    // agent-desktop has waited for a click's effect: no wait before the first look, but a slow one may still show
     let waited = asked.args[0].ends_with("click") && env["data"]["effect"].is_string();
-    let sure = counted || waited || env["data"]["disposition"]["delivery"] == "delivered_verified";
-    if !sure {
+    let sure = counted || env["data"]["disposition"]["delivery"] == "delivered_verified";
+    if !sure && !waited {
         std::thread::sleep(LANDS);
     }
     let mut tries = 0;

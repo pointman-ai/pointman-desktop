@@ -91,6 +91,18 @@ fn an_action_answers_what_it_changed() {
 }
 
 #[test]
+fn a_click_whose_effect_is_slow_is_looked_at_again() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+    step(json!(["snapshot", "--app", "Finder"]));
+    fake.late();
+    let r = step(json!(["click", "@s1:e1"]));
+    assert!(r["text"].as_str().unwrap().ends_with("+ e2 button Forward"), "{r}");
+    assert_eq!(fake.calls_of("snapshot").len(), 3, "the look before, and two after");
+}
+
+#[test]
 fn an_older_ref_acts_on_its_own_row_or_not_at_all() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
