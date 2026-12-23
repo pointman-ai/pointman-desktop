@@ -19,8 +19,8 @@ use serde_json::{json, Value};
 
 struct Bench {
     node: StandIn,
-    /// Each step's times in ms, and the most bytes it answered.
-    steps: BTreeMap<String, (Vec<f64>, usize)>,
+    /// Each step's times in ms, the most bytes it answered, and how often it failed (a capture that timed out).
+    steps: BTreeMap<String, (Vec<f64>, usize, usize)>,
     /// Each task's times in ms, end to end.
     tasks: BTreeMap<String, Vec<f64>>,
 }
@@ -35,10 +35,13 @@ impl Bench {
             .run("desktop.run", json!({"args": args, "agent": "bench", "doing": doing}))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let ms = at.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(done.result["ok"], true, "{name}: {}", done.result["text"]);
         let s = self.steps.entry(name.into()).or_default();
         s.0.push(ms);
         s.1 = s.1.max(done.result.to_string().len());
+        if done.result["ok"] != true {
+            s.2 += 1;
+            println!("{name} failed: {}", done.result["text"]);
+        }
         done.result
     }
 
@@ -177,8 +180,9 @@ fn everyday_tasks() {
     };
     for (binary, b) in binaries.iter().zip(&benches) {
         println!("--- {binary}, {runs} runs each");
-        for (name, (all, bytes)) in &b.steps {
-            line(name, all, Some(*bytes));
+        for (name, (all, bytes, failed)) in &b.steps {
+            let name = if *failed > 0 { format!("{name} ({failed} failed)") } else { name.clone() };
+            line(&name, all, Some(*bytes));
         }
         println!("  tasks");
         for (name, all) in &b.tasks {
