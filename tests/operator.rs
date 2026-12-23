@@ -147,6 +147,8 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     assert_eq!(p.json()["again"], "A button called \"Send\" was already pressed once, when the words beside it were different. It may be the same one. Press again?");
     assert_eq!(chat.sent, ["hi"]);
     assert!(shown[0].contains("The person agreed to this, and it's done, once: click button Send"), "{shown:?}");
+    let plan = r#"You had planned to do this after it, in this order: [["set","Message","more"]]."#;
+    assert!(shown[0].contains(plan), "the rest of the batch is told again: {shown:?}");
 }
 
 /// A shop with two plans, each with its own Buy.

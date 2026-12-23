@@ -214,6 +214,23 @@ fn said(a: &Action, t: &Target) -> String {
     format!("{} {}{name}", a.verb, t.role)
 }
 
+/// What was planned after an approved action, told to the model again: without it, a new session now and then started
+/// with a later press. As JSON without refs, so a name can't pass for our words and an old ref isn't used.
+fn planned(next: &[Action]) -> String {
+    if next.is_empty() {
+        return String::new();
+    }
+    let plan: Vec<Value> = next
+        .iter()
+        .map(|a| {
+            // the text whole: a cut one could be typed as it is
+            let words = [Some(a.verb.clone()), Some(clip(&a.name, 200)), a.text.clone()];
+            words.into_iter().flatten().collect()
+        })
+        .collect();
+    format!("You had planned to do this after it, in this order: {}. Refs may have changed.\n", json!(plan))
+}
+
 /// The reply's actions, read strictly.
 fn actions(reply: &Value) -> Result<Vec<Action>, String> {
     let Some(list) = reply["actions"].as_array() else {
@@ -371,7 +388,10 @@ pub fn run(
         match ran? {
             Did::Maybe(e) => return end(End::Stuck(format!("{}. {e}", maybe())), steps),
             Did::Not(e) => return end(End::Stuck(format!("the approved action failed: {e}")), steps),
-            _ => note = format!("The person agreed to this, and it's done, once: {}.\n", said(&p.action, &t)),
+            _ => {
+                let did = said(&p.action, &t);
+                note = format!("The person agreed to this, and it's done, once: {did}.\n{}", planned(&p.next));
+            }
         }
         let mut step = Step { act_ms: at.elapsed().as_millis(), ..Default::default() };
         step.did.push(said(&p.action, &t));
@@ -423,7 +443,7 @@ pub fn run(
         };
         let at = Instant::now();
         let mut pause = None;
-        for a in &list {
+        for (i, a) in list.iter().enumerate() {
             lp.desk.check()?;
             if a.verb == "more" {
                 max = SHOWN * MORE;
@@ -435,7 +455,8 @@ pub fn run(
                     note = format!("Stopped at {} {}: {why}.\n", clip(&a.verb, 20), clip(&a.at, 40));
                     break;
                 }
-                Did::Pause(p) => {
+                Did::Pause(mut p) => {
+                    p.next = list[i + 1..].to_vec();
                     pause = Some(p);
                     break;
                 }

@@ -529,6 +529,8 @@ pub struct Pending {
     fields: Vec<Field>,
     /// The window told this element from every other when the yes was asked for.
     pub certain: bool,
+    /// What the model had listed to do after it.
+    pub next: Vec<Action>,
     /// What was done before it, kept while it waits.
     pub done: Vec<Done>,
     /// Said first when it was done before: a second yes to Buy buys twice.
@@ -581,7 +583,7 @@ fn again(a: &Action, t: &Target, done: &[Done], now: &[Line]) -> Option<String> 
 impl Pending {
     pub fn new(action: Action, target: Target, why: String, all: &[Target]) -> Pending {
         let certain = target.only(all, Target::same_for_a_yes).is_some();
-        Pending { action, target, why, fields: fields(all), certain, done: Vec::new(), again: None }
+        Pending { action, target, why, fields: fields(all), certain, next: Vec::new(), done: Vec::new(), again: None }
     }
 
     /// With what was done before it; `now` is the window as it is.
