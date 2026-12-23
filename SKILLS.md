@@ -47,7 +47,9 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
    `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
    `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
 3. **Read what changed in the same answer:** `-` lines are gone, `+` lines are new, with the new snapshot's refs. Every
-   other ref you have still works. Go straight to the next action: no snapshot in between.
+   other ref you have still works. Go straight to the next action: no snapshot in between. A line with neither mark
+   didn't change: it's the row the change is in. When alike rows can't be told apart, or some moved, you get the whole
+   window instead.
 4. **`Nothing changed`** doesn't prove the action failed. Check before you repeat it, or you click, type or send twice.
    After an error, retry only when it says `Retry: safe`. `STALE_REF` comes with the whole window again: use its refs.
 
