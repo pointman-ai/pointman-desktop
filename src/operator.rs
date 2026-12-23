@@ -16,7 +16,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::{clip, summary};
-use crate::gate::{self, Action, Allow, Pending, Target, Verdict};
+use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
 use crate::outline::{self, Line};
 
 pub const MODEL: &str = "claude-sonnet-5-6";
@@ -247,6 +247,8 @@ enum Did {
 struct Loop<'a> {
     desk: &'a mut dyn Desk,
     goal: &'a Goal,
+    /// Every action done, those before a pause too.
+    done: Vec<Done>,
 }
 
 impl Loop<'_> {
@@ -279,7 +281,7 @@ impl Loop<'_> {
             return Ok(Did::Not(format!("{} isn't there any more, or there's more than one like it now", said(a, t))));
         };
         let pause = |why| {
-            let p = Pending::new(a.clone(), t.clone(), why, &now.targets);
+            let p = Pending::new(a.clone(), t.clone(), why, &now.targets).after(&self.done, &now.lines);
             if !p.certain {
                 // nobody can agree to one of several alike: the yes could land on another
                 return Ok(Did::Not(format!(
@@ -293,16 +295,21 @@ impl Loop<'_> {
             Verdict::Allowed if !now.whole => {
                 pause("the call allowed it, but the window couldn't be read whole".into())
             }
-            Verdict::Run | Verdict::Allowed => self.run(a, &t),
+            Verdict::Run | Verdict::Allowed => self.run(a, &t, &now.lines),
             Verdict::Refuse(why) => Ok(Did::Not(format!("{} is refused: {why}", said(a, &t)))),
             Verdict::Ask(why) => pause(why),
         }
     }
 
-    fn run(&mut self, a: &Action, t: &Target) -> anyhow::Result<Did> {
+    /// `was` is the window just before.
+    fn run(&mut self, a: &Action, t: &Target, was: &[Line]) -> anyhow::Result<Did> {
         self.desk.progress(&said(a, t));
         let env = self.desk.call(&argv(a, t))?;
-        Ok(if env["ok"] == true { Did::Ok } else { Did::Not(summary(&env)) })
+        if env["ok"] != true {
+            return Ok(Did::Not(summary(&env)));
+        }
+        self.done.push(Done { action: a.clone(), target: t.clone(), was: was.to_vec() });
+        Ok(Did::Ok)
     }
 
     /// The window after some actions: read again a little later while nothing shows.
@@ -331,7 +338,8 @@ pub fn run(
 ) -> anyhow::Result<Report> {
     let mut steps: Vec<Step> = Vec::new();
     let end = |end, steps| Ok(Report { end, steps });
-    let mut lp = Loop { desk, goal };
+    let done = yes.as_ref().map(|p| p.done.clone()).unwrap_or_default();
+    let mut lp = Loop { desk, goal, done };
     let mut note = String::new();
     let mut seen = match look(lp.desk, goal)? {
         Ok(s) => s,
@@ -347,7 +355,7 @@ pub fn run(
                 return end(End::Stuck(why), steps);
             }
         };
-        match lp.run(&p.action, &t)? {
+        match lp.run(&p.action, &t, &seen.lines)? {
             Did::Not(e) => return end(End::Stuck(format!("the approved action failed: {e}")), steps),
             _ => note = format!("The person agreed to this, and it's done, once: {}.\n", said(&p.action, &t)),
         }
