@@ -283,7 +283,7 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
     let before = files_in(&job.work);
     let mut env = call(x, job, asked, &asked.args)?;
-    let shot = cli::take_screenshot(&mut env, &job.work, 1)?;
+    let shot = cli::take_screenshot(&mut env, &job.work, &job.id)?;
     for f in files_in(&job.work).iter().filter(|f| !before.contains(f)) {
         let image = matches!(ext(f).as_str(), "png" | "jpg" | "jpeg");
         job.output(f, if image { "image" } else { "document" }, Role::Main, json!({"file": name_of(f)}));
@@ -297,7 +297,7 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let text = cli::summary(&answer);
     let size = answer.to_string().len();
     if size > ANSWER_MAX {
-        let name = format!("{}.json", file_stem(answer["command"].as_str().unwrap_or_default()));
+        let name = format!("{}-{}.json", file_stem(answer["command"].as_str().unwrap_or_default()), job.id);
         let path = job.work.join(&name);
         std::fs::write(&path, serde_json::to_vec_pretty(&answer)?)?;
         job.output(&path, "document", Role::Main, json!({"file": name}));
