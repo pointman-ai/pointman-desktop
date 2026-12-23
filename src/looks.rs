@@ -3,15 +3,16 @@
 //! A ref works for as long as its element is there, not only until the next snapshot: so what didn't change needn't
 //! be answered again, and its older refs are still good.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::cli::clip;
 use crate::outline::{self, Line};
 
 /// How many looks are kept: agent-desktop itself keeps a session's newest 128 snapshots.
 const KEPT: usize = 128;
+/// How many lines that are gone an answer has.
+const GONE: usize = 10;
 /// The commands that change something, so are followed by a look.
 const ACTS: [&str; 24] = [
     "click",
@@ -140,46 +141,140 @@ pub fn wanted(env: &Value) -> bool {
         || matches!(e["code"].as_str(), Some("STALE_REF" | "AMBIGUOUS_TARGET" | "SNAPSHOT_NOT_FOUND"))
 }
 
-/// What's gone and what's new between two looks at a window, wherever it moved: None when nothing is.
-pub fn changed<'a>(old: &'a [Line], new: &'a [Line]) -> Option<(Vec<&'a Line>, Vec<&'a Line>)> {
-    let mut gone: Vec<&Line> = old.iter().collect();
-    let mut fresh = Vec::new();
-    for l in new {
-        match gone.iter().position(|o| o.words == l.words && o.state == l.state) {
-            Some(i) => {
-                gone.remove(i);
+/// How many pairs of lines are compared at most: past it, all between the first and the last change counts as changed.
+const PAIRS: usize = 4_000_000;
+
+/// What two looks at a window differ in: the indexes of the lines gone from the old one, and new in the new one.
+#[derive(Debug, PartialEq)]
+pub struct Diff {
+    pub gone: Vec<usize>,
+    pub fresh: Vec<usize>,
+    /// The changed lines alone don't say which element is which: something moved, or a changed one has a twin with
+    /// the same words in the same place.
+    unclear: bool,
+}
+
+/// Each line's place, the same number for the same words under the same parents, and its parent's index.
+fn places<'a>(lines: &'a [Line], known: &mut HashMap<(usize, &'a str), usize>) -> Vec<(usize, Option<usize>)> {
+    let mut out: Vec<(usize, Option<usize>)> = Vec::with_capacity(lines.len());
+    let mut open: Vec<usize> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        while open.last().is_some_and(|p| lines[*p].depth >= l.depth) {
+            open.pop();
+        }
+        let parent = open.last().copied();
+        let next = known.len() + 1; // 0 is the window
+        let place = *known.entry((parent.map_or(0, |p| out[p].0), &l.words)).or_insert(next);
+        out.push((place, parent));
+        open.push(i);
+    }
+    out
+}
+
+/// What's gone and what's new between two looks at a window, in order and by what each line is in: None when nothing
+/// is.
+pub fn changed(old: &[Line], new: &[Line]) -> Option<Diff> {
+    let mut known = HashMap::new();
+    let (was, is) = (places(old, &mut known), places(new, &mut known));
+    let same = |i: usize, j: usize| was[i].0 == is[j].0 && old[i].state == new[j].state;
+    let most = old.len().min(new.len());
+    let start = (0..most).take_while(|k| same(*k, *k)).count();
+    let end = (0..most - start).take_while(|k| same(old.len() - 1 - k, new.len() - 1 - k)).count();
+    let (n, m) = (old.len() - start - end, new.len() - start - end);
+    // the longest run of lines the two have in common, in order: `len[i][j]` is its length from there on
+    let compare = n * m <= PAIRS;
+    let mut len = vec![0u32; if compare { (n + 1) * (m + 1) } else { 0 }];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    if compare {
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                len[at(i, j)] = if same(start + i, start + j) {
+                    len[at(i + 1, j + 1)] + 1
+                } else {
+                    len[at(i + 1, j)].max(len[at(i, j + 1)])
+                };
             }
-            None => fresh.push(l),
         }
     }
-    (!gone.is_empty() || !fresh.is_empty()).then_some((gone, fresh))
+    let (mut gone, mut fresh) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if compare && i < n && j < m && same(start + i, start + j) {
+            (i, j) = (i + 1, j + 1);
+        } else if i < n && (j == m || !compare || len[at(i + 1, j)] >= len[at(i, j + 1)]) {
+            gone.push(start + i);
+            i += 1;
+        } else {
+            fresh.push(start + j);
+            j += 1;
+        }
+    }
+    if gone.is_empty() && fresh.is_empty() {
+        return None;
+    }
+    let twins = |all: &[(usize, Option<usize>)], which: &[usize]| {
+        let mut count = vec![0u32; known.len() + 1];
+        all.iter().for_each(|p| count[p.0] += 1);
+        which.iter().any(|i| count[all[*i].0] > 1)
+    };
+    let went: HashSet<(usize, &str)> = gone.iter().map(|i| (was[*i].0, old[*i].state.as_str())).collect();
+    let moved = fresh.iter().any(|j| went.contains(&(is[*j].0, new[*j].state.as_str())));
+    let unclear = moved || twins(&was, &gone) || twins(&is, &fresh);
+    Some(Diff { gone, fresh, unclear })
+}
+
+/// The lines at `which`, each after `mark`. One whose words are elsewhere in the window too comes under what it's in
+/// (unmarked when that didn't change), so it's never taken for the other.
+fn show(lines: &[Line], which: &[usize], mark: char, refs: bool) -> Vec<String> {
+    let places = places(lines, &mut HashMap::new());
+    let mut shown: BTreeSet<usize> = which.iter().copied().collect();
+    for i in which {
+        if lines.iter().filter(|l| l.words == lines[*i].words).count() > 1 {
+            shown.extend(std::iter::successors(places[*i].1, |p| places[*p].1));
+        }
+    }
+    shown
+        .iter()
+        .map(|i| {
+            let depth = std::iter::successors(places[*i].1, |p| places[*p].1).filter(|p| shown.contains(p)).count();
+            let at = lines[*i].at.clone().filter(|_| refs);
+            let mark = if which.binary_search(i).is_ok() { mark } else { ' ' };
+            format!("{mark} {}", Line { depth, at, ..lines[*i].clone() }.show(usize::MAX))
+        })
+        .collect()
 }
 
 /// The look after an action, as an agent reads it: what changed since `before`, or the whole outline when there's
-/// nothing to compare it with, or most of it changed.
+/// nothing to compare it with, most of it changed, or what changed can't be told apart without the rest.
 pub fn after(before: Option<&[Line]>, data: &Value, max: usize) -> String {
     let lines = outline::lines(data);
     let whole = || format!("{}\n{}", outline::head(data), outline::fit(&lines, max));
     let Some(old) = before else { return whole() };
     let head = outline::head(data);
-    let Some((gone, fresh)) = changed(old, &lines) else {
+    let Some(diff) = changed(old, &lines) else {
         return format!("Nothing changed. {head} Older refs still work.");
     };
-    if (gone.len() + fresh.len()) * 2 > lines.len().max(8) {
+    if diff.unclear || (diff.gone.len() + diff.fresh.len()) * 2 > lines.len().max(8) {
         return whole();
     }
     let mut s = format!("Changed (older refs still work for the rest). {head}");
-    for l in gone.iter().take(10) {
-        s.push_str(&format!("\n- {}{}", clip(&l.words, 60), l.state));
+    let gone = show(old, &diff.gone, '-', false);
+    for l in gone.iter().take(GONE) {
+        s.push_str(&format!("\n{l}"));
     }
-    if gone.len() > 10 {
-        s.push_str(&format!("\n- … {} more", gone.len() - 10));
+    if gone.len() > GONE {
+        s.push_str(&format!("\n- … {} more lines", gone.len() - GONE));
     }
-    if !fresh.is_empty() {
-        let flat: Vec<Line> = fresh.iter().map(|l| Line { depth: 0, ..(*l).clone() }).collect();
-        for l in outline::fit(&flat, max).lines() {
-            s.push_str(&format!("\n+ {l}"));
+    let fresh = show(&lines, &diff.fresh, '+', true);
+    let mut left = max;
+    for (i, l) in fresh.iter().enumerate() {
+        let size = l.chars().count() + 1;
+        if size > left {
+            s.push_str(&format!("\n+ … {} more lines. To see them: snapshot, or a bigger max.", fresh.len() - i));
+            break;
         }
+        left -= size;
+        s.push_str(&format!("\n{l}"));
     }
     s
 }
@@ -215,6 +310,122 @@ mod tests {
         assert!(after(None, &data("s2", 0), 4000).contains("\ne9 button Row 9"), "no look before: all of it");
         let other = outline::lines(&json!({"tree": {"children": [{"role": "button", "name": "Else"}]}}));
         assert!(after(Some(&other), &data("s2", 0), 4000).contains("\ne9 button Row 9"), "all new: all of it");
+    }
+
+    /// What `after` answers, without its first line, when a window with `old` in it becomes one with `new`. Every look
+    /// has 20 more buttons at its end, so a small change isn't most of it.
+    fn turned(old: Vec<Value>, new: Vec<Value>) -> String {
+        let data = |id: &str, mut all: Vec<Value>| {
+            all.extend((0..20).map(|i| json!({"role": "button", "name": format!("Tool {i}")})));
+            let mut n = 0;
+            number(&mut all, id, &mut n);
+            json!({"app": "Probe", "snapshot_id": id, "tree": {"role": "window", "children": all}})
+        };
+        let old = outline::lines(&data("s1", old));
+        let text = after(Some(&old), &data("s2", new), 4000);
+        let (head, rest) = text.split_once('\n').unwrap_or((&text, ""));
+        format!("{}{rest}", if head.starts_with("Changed") { "" } else { "WHOLE\n" })
+    }
+
+    /// Gives every element but text its ref, top to bottom.
+    fn number(all: &mut [Value], id: &str, n: &mut usize) {
+        for v in all {
+            if v["role"] != "statictext" {
+                *n += 1;
+                v["ref_id"] = json!(format!("@{id}:e{n}"));
+            }
+            if let Some(inside) = v["children"].as_array_mut() {
+                number(inside, id, n);
+            }
+        }
+    }
+
+    const NAMES: [&str; 6] = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay"];
+
+    fn rows(names: &[&str]) -> Vec<Value> {
+        let delete = json!({"role": "button", "name": "Delete"});
+        names.iter().map(|n| json!({"role": "row", "name": n, "children": [delete]})).collect()
+    }
+
+    fn flat(names: &[&str]) -> Vec<Value> {
+        let one = |n: &&str| [json!({"role": "statictext", "name": n}), json!({"role": "button", "name": "Delete"})];
+        names.iter().flat_map(one).collect()
+    }
+
+    #[test]
+    fn a_new_rows_button_is_its_own() {
+        let with = |at: usize| {
+            let mut names = NAMES.to_vec();
+            names.insert(at, "NEW");
+            names
+        };
+        assert_eq!(turned(rows(&NAMES), rows(&with(0))), "+ e1 row NEW\n+  e2 button Delete");
+        assert_eq!(turned(rows(&NAMES), rows(&with(3))), "+ e7 row NEW\n+  e8 button Delete");
+        // side by side, order alone can't say whose button it is: all of it, in order
+        for at in [0, 3, 6] {
+            let text = turned(flat(&NAMES), flat(&with(at)));
+            assert!(text.starts_with("WHOLE\ntext Ann\n") == (at > 0), "{text}");
+            assert!(text.contains(&format!("text NEW\ne{} button Delete", at + 1)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_row_gone_is_the_one_that_went() {
+        let left = ["Ann", "Bob", "Dan", "Eve", "Fay"];
+        assert_eq!(turned(rows(&NAMES), rows(&left)), "- row Cat\n-  button Delete");
+        let text = turned(flat(&NAMES), flat(&left));
+        assert!(text.starts_with("WHOLE\ntext Ann\ne1 button Delete\ntext Bob\ne2 button Delete\ntext Dan"), "{text}");
+    }
+
+    #[test]
+    fn rows_in_another_order_are_a_change() {
+        let mut back = NAMES;
+        back.reverse();
+        for make in [rows, flat] {
+            let text = turned(make(&NAMES), make(&back));
+            assert!(text.starts_with("WHOLE\n") && text.find("Fay") < text.find("Ann"), "{text}");
+        }
+        let text = turned(rows(&NAMES), rows(&["Bob", "Ann", "Cat", "Dan", "Eve", "Fay"]));
+        assert!(text.starts_with("WHOLE\ne1 row Bob\n e2 button Delete\ne3 row Ann"), "one moved: {text}");
+    }
+
+    #[test]
+    fn a_change_inside_one_of_many_alike_names_its_row() {
+        let list = |done: &str, names: &[&str]| -> Vec<Value> {
+            let tick = |n: &str| json!({"role": "checkbox", "name": "Done", "states": if n == done { json!(["checked"]) } else { json!([]) }});
+            names.iter().map(|n| json!({"role": "row", "name": n, "children": [tick(n)]})).collect()
+        };
+        assert_eq!(
+            turned(list("", &NAMES), list("Bob", &NAMES)),
+            "  row Bob\n-  checkbox Done\n  e3 row Bob\n+  e4 checkbox Done [checked]"
+        );
+        // two rows with the same name: their row doesn't tell them apart either
+        let twins = ["Ann", "Bob", "Bob"];
+        assert!(turned(list("", &twins), list("Bob", &twins)).starts_with("WHOLE\n"));
+    }
+
+    #[test]
+    fn a_long_change_is_cut_and_says_so() {
+        let old = outline::lines(&data("s1", 0));
+        let mut new = data("s2", 0);
+        let all = new["tree"]["children"].as_array_mut().unwrap();
+        all.extend((0..5).map(|i| json!({"role": "link", "name": format!("Link {i}"), "ref_id": format!("@s2:n{i}")})));
+        let text = after(Some(&old), &new, 40);
+        assert!(
+            text.ends_with("+ n1 link Link 1\n+ … 3 more lines. To see them: snapshot, or a bigger max."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_huge_window_is_still_compared() {
+        let line = |i: usize| json!({"role": "text", "name": format!("{i}")});
+        let look = |from: usize| {
+            outline::lines(&json!({"tree": {"children": (from..from + 3000).map(line).collect::<Vec<_>>()}}))
+        };
+        assert_eq!(changed(&look(0), &look(0)), None);
+        let diff = changed(&look(0), &look(3000)).unwrap();
+        assert_eq!((diff.gone.len(), diff.fresh.len()), (3000, 3000));
     }
 
     #[test]
