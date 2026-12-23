@@ -48,8 +48,11 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   agent to branch on. The job only fails when agent-desktop can't run: not installed, crashed, timed out, or
   physical input asked for where it's off.
 - **Screenshots are posted, not answered.** A `screenshot` without a path comes back as a PNG output, and the
-  answer names it instead of carrying base64. A file it writes where it ran (`screenshot … out.png`) is posted too.
-- **A huge answer goes back as a file.** Over 512 KB, the full JSON is posted as a document.
+  answer names it instead of carrying base64. It's named after its job (`screenshot-173371.png`), so each one is a
+  board file of its own. A Retina one is posted at the screen's own size (half its width and height), so the node
+  needn't re-encode it. A file it writes where it ran (`screenshot … out.png`) is posted too, under its own name and
+  with every pixel.
+- **A huge answer goes back as a file.** Over 512 KB, the full JSON is posted as a document, named after its job too.
 - **Deadlines:** each call has 60 s unless `timeout` says otherwise (at most 600). It can be cancelled, which kills
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
   (`wl-copy`, owning a clipboard it set) isn't waited for.
@@ -61,6 +64,9 @@ call runs with `--agent-id <agent>`, so each agent gets a cursor of its own, lab
 session lasts a day, then the next call starts a new one and clears the old one's files. If the session ends under
 a call (`session_ended`), the extension starts a new one and runs the call once more. A call that names its own
 `--session` or `--agent-id` is left as it is. With the `cursor` setting off, calls run without a session.
+
+agent-desktop holds an action until its cursor has arrived, so the extension gives cursors the shortest travel it
+allows (30 ms). A call that only reads (`snapshot`, `find`, `list-*`) sets no label: no cursor moves for it.
 
 agent-desktop keeps its state (snapshots' refs, sessions) in the extension's state folder (`home/`, mode 0700, as
 it requires). The node's own `AGENT_DESKTOP_*` variables never reach it.
@@ -85,6 +91,10 @@ it requires). The node's own `AGENT_DESKTOP_*` variables never reach it.
 (`tests/common`) that logs each call and answers as the real one does. No test reaches GitHub or a real desktop,
 except `cargo test -- --ignored`, which downloads the pinned release and runs its `version`. CI runs `cargo fmt`,
 `clippy` and the tests on macOS and Ubuntu.
+
+`cargo test --test bench -- --ignored --nocapture` times everyday tasks with the real agent-desktop on this Mac, step
+by step, with the bytes each answer takes. It opens a TextEdit document and a Finder window of its own, and closes
+them. `BENCH_BINARY=<main's>,<yours>` compares builds under the same load (more in `tests/bench.rs`).
 
 A release is a tag that's extension.toml's version: `.github/workflows/release.yml` builds the four platforms and
 attaches them.

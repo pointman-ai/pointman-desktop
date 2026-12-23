@@ -38,6 +38,9 @@ const STEP_MAX: u64 = 3600;
 /// After an action that shows nothing yet, the window is looked at again this many times, this far apart.
 const LOOKS: usize = 3;
 const SETTLE: Duration = Duration::from_millis(250);
+/// How each agent's cursor moves: agent-desktop holds the action until the cursor has arrived (up to 900 ms, twice),
+/// so it takes the shortest, straightest way it allows.
+const CURSOR_MOTION: [&str; 6] = ["--travel-ms", "30,30", "--tremor", "0", "--overshoot", "0"];
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -192,11 +195,9 @@ impl Ext {
         if lock(&self.session).cursors.get(agent).map(String::as_str) == Some(label) {
             return;
         }
-        let set = self.quick(
-            bin,
-            home,
-            &["--session", id, "--agent-id", agent, "cursor-overlay", "enable", "--label", label],
-        );
+        let mut argv = vec!["--session", id, "--agent-id", agent, "cursor-overlay", "enable", "--label", label];
+        argv.extend(CURSOR_MOTION);
+        let set = self.quick(bin, home, &argv);
         match set {
             Ok(v) if v["ok"] == true => {
                 lock(&self.session).cursors.insert(agent.to_string(), label.to_string());
@@ -253,7 +254,9 @@ fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Va
         let shared = if cli::scoped(args) { None } else { x.shared_session(&bin, &home) };
         let mut argv = Vec::new();
         if let Some(id) = &shared {
-            x.cursor(&bin, &home, id, &asked.agent, &asked.label);
+            if !cli::reads(args) {
+                x.cursor(&bin, &home, id, &asked.agent, &asked.label);
+            }
             argv.extend(["--session".to_string(), id.clone(), "--agent-id".to_string(), asked.agent.clone()]);
         }
         if asked.headed && !args.iter().any(|a| a == "--headed") {
@@ -288,7 +291,7 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
     let before = files_in(&job.work);
     let mut env = call(x, job, asked, &asked.args)?;
-    let shot = cli::take_screenshot(&mut env, &job.work, 1)?;
+    let shot = cli::take_screenshot(&mut env, &job.work, &job.id)?;
     for f in files_in(&job.work).iter().filter(|f| !before.contains(f)) {
         let image = matches!(ext(f).as_str(), "png" | "jpg" | "jpeg");
         job.output(f, if image { "image" } else { "document" }, Role::Main, json!({"file": name_of(f)}));
@@ -306,7 +309,7 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let text = cli::summary(&answer);
     let size = answer.to_string().len();
     if size > ANSWER_MAX {
-        let name = format!("{}.json", file_stem(answer["command"].as_str().unwrap_or_default()));
+        let name = format!("{}-{}.json", file_stem(answer["command"].as_str().unwrap_or_default()), job.id);
         let path = job.work.join(&name);
         std::fs::write(&path, serde_json::to_vec_pretty(&answer)?)?;
         job.output(&path, "document", Role::Main, json!({"file": name}));
