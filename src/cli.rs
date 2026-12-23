@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context};
 use serde_json::Value;
 
+use crate::picture;
+
 /// More output than this isn't an envelope an agent can use.
 const STDOUT_MAX: u64 = 64 * 1024 * 1024;
 const STDERR_MAX: u64 = 64 * 1024;
@@ -248,7 +250,9 @@ pub fn summary(env: &Value) -> String {
 
 /// A screenshot without a path comes back as base64 PNG in `data.data`: write it to `dir` and put its name there
 /// instead, so the answer stays small and the picture can be posted. The name has the job's id: the board keeps one
-/// file per name, so a shared name would put one agent's screen behind another's link.
+/// file per name, so a shared name would put one agent's screen behind another's link. A Retina one is halved to the
+/// screen's own points first: a full window at 2x takes the node seconds to re-encode and upload. With a path, it's
+/// left as captured.
 pub fn take_screenshot(env: &mut Value, dir: &Path, job: &str) -> anyhow::Result<Option<PathBuf>> {
     use base64::Engine;
     if env["command"] != "screenshot" || env["ok"] != true {
@@ -256,7 +260,16 @@ pub fn take_screenshot(env: &mut Value, dir: &Path, job: &str) -> anyhow::Result
     }
     let Some(b64) = env["data"]["data"].as_str() else { return Ok(None) };
     let format = env["data"]["format"].as_str().unwrap_or("png").to_string();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).context("its screenshot isn't base64")?;
+    let mut bytes =
+        base64::engine::general_purpose::STANDARD.decode(b64.trim()).context("its screenshot isn't base64")?;
+    if env["data"]["scale_factor"].as_f64() == Some(2.0) {
+        if let Some((half, width, height)) = picture::halved(&bytes) {
+            bytes = half;
+            env["data"]["width"] = width.into();
+            env["data"]["height"] = height.into();
+            env["data"]["scale_factor"] = 1.0.into();
+        }
+    }
     let name = format!("screenshot-{job}.{}", if format == "jpeg" || format == "jpg" { "jpg" } else { "png" });
     let path = dir.join(&name);
     std::fs::write(&path, bytes)?;
@@ -331,6 +344,25 @@ mod tests {
         assert_eq!(env["data"]["data"], "(posted as screenshot-173371.png)");
         let mut other = json!({"ok": true, "command": "snapshot", "data": {"data": "x"}});
         assert!(take_screenshot(&mut other, dir.path(), "2").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_retina_screenshot_is_posted_at_the_screens_size() {
+        use base64::Engine;
+        let mut big = Vec::new();
+        let mut encoder = png::Encoder::new(&mut big, 4, 2);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&[7; 24]).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(&big);
+        let dir = tempfile::tempdir().unwrap();
+        let shot = |scale: f64| {
+            let mut env = json!({"ok": true, "command": "screenshot", "data": {"data": data, "format": "png",
+                "width": 4, "height": 2, "scale_factor": scale}});
+            let path = take_screenshot(&mut env, dir.path(), "1").unwrap().unwrap();
+            (env["data"]["width"].clone(), env["data"]["scale_factor"].clone(), std::fs::read(path).unwrap() == big)
+        };
+        assert_eq!(shot(2.0), (json!(2), json!(1.0), false));
+        assert_eq!(shot(1.0), (json!(4), json!(1.0), true), "one at the screen's size is left as it is");
     }
 
     #[test]
