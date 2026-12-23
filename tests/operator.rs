@@ -151,6 +151,64 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     assert!(shown[0].contains(plan), "the rest of the batch is told again: {shown:?}");
 }
 
+/// A window whose page isn't in what's read from look `from` on: with a warning, or as an error.
+struct Undrawn {
+    from: usize,
+    error: bool,
+    chat: Chat,
+}
+
+impl Desk for Undrawn {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        let mut env = self.chat.call(args)?;
+        if args[0] != "snapshot" || self.chat.looks < self.from {
+            return Ok(env);
+        }
+        if self.error {
+            return Ok(json!({"ok": false, "command": "snapshot", "error": {"code": "ACTION_FAILED",
+                "message": "The window's page can't be read. Nothing was done", "details": {"kind": "page_not_drawn"},
+                "disposition": {"delivery": "not_delivered", "retry": "safe"}}}));
+        }
+        env["data"]["tree"]["children"] = json!([{"role": "button", "name": "Reload", "ref_id": "@s1:e1"}]);
+        env["data"]["complete"] = json!(false);
+        env["data"]["page_may_be_missing"] = json!(true);
+        Ok(env)
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+#[test]
+fn a_window_whose_page_may_be_missing_stops_and_asks_to_be_shown() {
+    let set = json!({"actions": [["set", "Message", at(1), "hi"], ["click", "Mute", at(2)]]});
+    // before the model is asked, at the look before the first action, and after it
+    for (from, asked, acts) in [(1, 0, 0), (2, 1, 0), (3, 1, 1)] {
+        for error in [false, true] {
+            let mut desk = Undrawn { from, error, chat: Chat::default() };
+            let absent = json!({"done": true, "summary": "There's no message field"});
+            let mut mind = Script(vec![set.clone(), absent], vec![]);
+            let until = Instant::now() + Duration::from_secs(20);
+            let r = operator::run(&mut desk, &mut mind, &goal(json!([])), until, None).unwrap();
+            assert!(
+                matches!(&r.end, End::Stuck(w) if w.contains("needs to be shown") && !w.contains("Nothing was done")),
+                "from look {from}: {:?}",
+                r.end
+            );
+            assert_eq!((mind.1.len(), desk.chat.acts.len()), (asked, acts), "from look {from}");
+        }
+    }
+}
+
+#[test]
+fn a_window_that_is_only_incomplete_is_still_worked_in() {
+    // Finder's always is
+    let mut chat = Chat { fails: Some("not_delivered"), acts: vec![vec![]], ..Default::default() };
+    let (r, shown) = go(&mut chat, json!([]), vec![json!({"done": true, "summary": "Seen"})], None);
+    assert!(matches!(r.end, End::Done { .. }) && shown[0].contains("Incomplete"), "{:?} {shown:?}", r.end);
+}
+
 /// A shop with two plans, each with its own Buy.
 #[derive(Default)]
 struct Shop {

@@ -157,12 +157,25 @@ pub fn window(desk: &mut dyn Desk, app: &str, title: Option<&str>) -> anyhow::Re
     }
 }
 
-fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, String>> {
+/// Why a look gave nothing to go by.
+struct Unread {
+    why: String,
+    /// The window's page hasn't been drawn, so nothing says what is or isn't there: only showing it helps.
+    undrawn: bool,
+}
+
+/// An incomplete reading that may lack the whole page is no reading: the model would take what it isn't shown for
+/// something that isn't there.
+fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>> {
     let env = desk.call(&words(&["snapshot", "--compact", "--window-id", &goal.window]))?;
     if env["ok"] != true {
-        return Ok(Err(summary(&env)));
+        let undrawn = env["error"]["details"]["kind"] == "page_not_drawn";
+        return Ok(Err(Unread { why: if undrawn { unshown(goal) } else { summary(&env) }, undrawn }));
     }
     let d = &env["data"];
+    if outline::page_may_be_missing(d) {
+        return Ok(Err(Unread { why: unshown(goal), undrawn: true }));
+    }
     let lines = outline::lines(d);
     Ok(Ok(Seen {
         coded: coded(&lines),
@@ -172,6 +185,14 @@ fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, String>
         head: outline::title(d),
         whole: d["complete"] != false && d["truncated"] != true,
     }))
+}
+
+fn unshown(goal: &Goal) -> String {
+    format!(
+        "{}'s window needs to be shown: it's covered or off screen, and its page hasn't been drawn there, so what's in \
+         it can't be read. Once it has been in front for a second, it works while covered too",
+        goal.app
+    )
 }
 
 impl Seen {
@@ -261,6 +282,8 @@ enum Did {
     /// agent-desktop answered with an error, but the app may have got it: dropped and told in the same way.
     Maybe(String),
     Pause(Box<Pending>),
+    /// Not done, and nothing more can be: the window needs to be shown.
+    Unshown(String),
 }
 
 struct Loop<'a> {
@@ -288,7 +311,8 @@ impl Loop<'_> {
         let t = &seen.targets[i];
         let now = match look(self.desk, self.goal)? {
             Ok(now) => now,
-            Err(e) => return Ok(Did::Not(e)),
+            Err(e) if e.undrawn => return Ok(Did::Unshown(e.why)),
+            Err(e) => return Ok(Did::Not(e.why)),
         };
         // nothing moved: it's where it was, even among others just like it
         let found = if now.lines == seen.lines {
@@ -334,7 +358,7 @@ impl Loop<'_> {
     }
 
     /// The window after some actions: read again a little later while nothing shows.
-    fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, String>, bool)> {
+    fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, Unread>, bool)> {
         thread::sleep(LANDS);
         let mut tries = 0;
         loop {
@@ -364,7 +388,7 @@ pub fn run(
     let mut note = String::new();
     let mut seen = match look(lp.desk, goal)? {
         Ok(s) => s,
-        Err(e) => return end(End::Stuck(e), steps),
+        Err(e) => return end(End::Stuck(e.why), steps),
     };
     if let Some(p) = yes {
         let at = Instant::now();
@@ -399,7 +423,7 @@ pub fn run(
         match lp.settle(&seen.lines)?.0 {
             Ok(s) => seen = s,
             // an approved action can close its own window, as Send does
-            Err(e) => return end(End::Stuck(format!("the approved action is done, then: {e}")), steps),
+            Err(e) => return end(End::Stuck(format!("the approved action is done, then: {}", e.why)), steps),
         }
     }
     note = format!("Goal: {}\n{note}", goal.goal);
@@ -442,7 +466,7 @@ pub fn run(
             }
         };
         let at = Instant::now();
-        let mut pause = None;
+        let (mut pause, mut unshown) = (None, None);
         for (i, a) in list.iter().enumerate() {
             lp.desk.check()?;
             if a.verb == "more" {
@@ -455,6 +479,10 @@ pub fn run(
                     note = format!("Stopped at {} {}: {why}.\n", clip(&a.verb, 20), clip(&a.at, 40));
                     break;
                 }
+                Did::Unshown(why) => {
+                    unshown = Some(why);
+                    break;
+                }
                 Did::Pause(mut p) => {
                     p.next = list[i + 1..].to_vec();
                     pause = Some(p);
@@ -463,6 +491,10 @@ pub fn run(
             }
         }
         step.act_ms = at.elapsed().as_millis();
+        if let Some(why) = unshown {
+            steps.push(step);
+            return end(End::Stuck(why), steps);
+        }
         if let Some(p) = pause {
             steps.push(step);
             return end(End::NeedsApproval(p), steps);
@@ -476,7 +508,7 @@ pub fn run(
                 Ok(s) => seen = s,
                 Err(e) => {
                     steps.push(step);
-                    return end(End::Stuck(format!("the window can't be read any more: {e}")), steps);
+                    return end(End::Stuck(format!("the window can't be read any more: {}", e.why)), steps);
                 }
             }
             changed

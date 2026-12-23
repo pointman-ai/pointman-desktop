@@ -297,8 +297,16 @@ fn window(d: &Value) -> String {
     s
 }
 
+/// The window is covered or off screen, and the page it shows may not be in what was read: 1.4.1-pointman.4 says so.
+pub fn page_may_be_missing(d: &Value) -> bool {
+    d["page_may_be_missing"] == true
+}
+
 fn missing(d: &Value) -> &'static str {
-    if d["complete"] == false || d["truncated"] == true {
+    if page_may_be_missing(d) {
+        " Incomplete: a web page may be missing here, because the window is covered or off screen. Once it has been \
+         in front for a second, it can be read."
+    } else if d["complete"] == false || d["truncated"] == true {
         " Incomplete: what's missing here may still be in the window."
     } else {
         ""
@@ -340,6 +348,16 @@ mod tests {
              toolbar Main\n e1 button Back [disabled]\n e2 checkbox Mute [checked]\ne3 treeitem news\ne5 group\n\
              e6 textfield Message = hi there\ntext 3 new\ne7 list (40 inside)"
         );
+    }
+
+    #[test]
+    fn a_page_that_may_be_missing_is_said_first() {
+        let mut env = snap(json!([{"role": "button", "name": "Back", "ref_id": "@s1:e1"}]));
+        env["data"]["complete"] = json!(false);
+        assert!(answer(&env, 4000).contains("Incomplete: what's missing here"));
+        env["data"]["page_may_be_missing"] = json!(true);
+        let text = answer(&env, 4000);
+        assert!(text.contains("a web page may be missing here") && text.contains("e1 button Back"), "{text}");
     }
 
     #[test]
