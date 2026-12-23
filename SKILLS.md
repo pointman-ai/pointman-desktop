@@ -93,8 +93,9 @@ should be true at the end; click yourself when you need to see each step.
 - It refuses password fields, and presses no keys.
 - **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
   or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
-  web page may be missing`. Nothing was pressed, and what you don't see may still be there. Ask your person to bring the
-  window to the front for a second: after that it can be read while covered. A goal stops with `stuck` and says the same.
+  web page may be missing`. Reading the window pressed nothing, but an action before it may have landed: don't repeat it
+  until you've looked. What you don't see may still be there. Ask your person to bring the window to the front for a
+  second, then take a new snapshot: after that it can be read while covered. A goal stops with `stuck` and says the same.
 
 ## Rules
 
