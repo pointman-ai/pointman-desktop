@@ -26,7 +26,7 @@ here=$(dirname "$0")
 session=""; prev=""; words=""
 for a in "$@"; do
   if [ "$prev" = "--session" ]; then session="$a"; fi
-  case "$a" in --session|--agent-id) ;; *) if [ "$prev" != "--session" ] && [ "$prev" != "--agent-id" ]; then words="$words $a"; fi;; esac
+  case "$a" in --session|--agent-id|--answer-first) ;; *) if [ "$prev" != "--session" ] && [ "$prev" != "--agent-id" ]; then words="$words $a"; fi;; esac
   prev="$a"
 done
 set -- $words
@@ -147,7 +147,7 @@ impl FakeCall {
                 skip = true;
                 continue;
             }
-            if a == "--headed" {
+            if a == "--headed" || a == "--answer-first" {
                 continue;
             }
             return a.clone();

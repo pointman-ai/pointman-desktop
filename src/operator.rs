@@ -29,6 +29,8 @@ const IDLE: usize = 3;
 /// After actions that show nothing yet, the window is read again this many times, this far apart.
 const LOOKS: usize = 3;
 const SETTLE: Duration = Duration::from_millis(150);
+/// What an action did shows in its window a moment after it's done.
+const LANDS: Duration = Duration::from_millis(100);
 
 const RULES: &str = r#"You operate one window of a desktop app to reach a goal. Each turn you get its elements, one a line: ref, role, name, = value, [states]. Indented elements are inside the one above.
 Reply with ONLY a JSON object, no prose, no code fence:
@@ -256,6 +258,7 @@ impl Loop<'_> {
 
     /// The window after some actions: read again a little later while nothing shows.
     fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, String>, bool)> {
+        thread::sleep(LANDS);
         let mut tries = 0;
         loop {
             tries += 1;

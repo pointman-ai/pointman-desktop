@@ -145,11 +145,39 @@ fn every_agent_has_its_own_cursor_in_one_session() {
         [("patchbay".into(), "@patchbay: opening the render".into()), ("deskprobe".into(), "@deskprobe".into())],
         "a cursor for each agent, set for its first action and once while its label stays: looking moves none"
     );
-    assert!(cursors.iter().all(|c| c.flag("--travel-ms").as_deref() == Some("30,30")), "no waiting on its travel");
+    let has = |c: &FakeCall, flag: &str| c.args.iter().any(|a| a == flag);
+    assert!(cursors.iter().all(|c| has(c, "--dot-dash") && has(c, "--no-wait")), "no waiting on its travel");
     for c in fake.calls_of("snapshot").iter().chain(&fake.calls_of("click")) {
         assert_eq!(c.flag("--session").as_deref(), Some("run-1"), "{:?}", c.args);
     }
     assert_eq!(fake.calls_of("click")[1].flag("--agent-id").as_deref(), Some("deskprobe"));
+}
+
+#[test]
+fn an_action_answers_before_its_watch_ends_and_a_look_has_none() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let click = json!({"args": ["click", "@s1:e1"], "agent": "a"});
+    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    node.run("desktop.run", click).unwrap();
+    let ahead = |command: &str| fake.calls_of(command)[0].args.iter().any(|a| a == "--answer-first");
+    assert!(ahead("click") && !ahead("snapshot"));
+}
+
+#[test]
+fn another_versions_session_is_ended_for_a_new_one() {
+    if !MAC {
+        return;
+    }
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let old = json!({"id": "run-old", "started": at, "version": "1.4.1-before"}).to_string();
+    std::fs::write(node.state_dir_path().join("session.json"), old).unwrap();
+    node.run("desktop.run", json!({"args": ["click"], "agent": "a"})).unwrap();
+    let ended = fake.calls_of("session").iter().any(|c| c.args.ends_with(&["end".into(), "run-old".into()]));
+    assert!(ended, "{:?}", fake.calls_of("session"));
+    assert_eq!(fake.calls_of("click")[0].flag("--session").as_deref(), Some("run-1"));
 }
 
 #[test]

@@ -39,9 +39,10 @@ const STEP_MAX: u64 = 3600;
 /// After an action that shows nothing yet, the window is looked at again this many times, this far apart.
 const LOOKS: usize = 3;
 const SETTLE: Duration = Duration::from_millis(250);
-/// How each agent's cursor moves: agent-desktop holds the action until the cursor has arrived (up to 900 ms, twice),
-/// so it takes the shortest, straightest way it allows.
-const CURSOR_MOTION: [&str; 6] = ["--travel-ms", "30,30", "--tremor", "0", "--overshoot", "0"];
+/// What an action did shows in its window a moment after it's done.
+const LANDS: Duration = Duration::from_millis(100);
+/// How each agent's cursor moves: it folds into a dot and darts to its target, and no action waits for it.
+const CURSOR_MOTION: [&str; 2] = ["--dot-dash", "--no-wait"];
 
 /// An operator's limits, unless its call says; the most seconds is under the node's own 600 for a tool.
 const OPERATE_STEPS: u64 = 25;
@@ -152,7 +153,8 @@ impl Ext {
     fn quick(&self, bin: &Path, home: &Path, argv: &[&str]) -> anyhow::Result<Value> {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let env = self.env(home);
-        let call = Call { bin, argv: &argv, env: &env, unset: session::unset(), cwd: home, timeout: QUICK };
+        let call =
+            Call { bin, argv: &argv, env: &env, unset: session::unset(), cwd: home, timeout: QUICK, ahead: false };
         cli::envelope(&cli::run(&call, &|| false)?)
     }
 
@@ -169,7 +171,8 @@ impl Ext {
                 let v: Value = serde_json::from_str(&saved).unwrap_or_default();
                 if let (Some(id), Some(at)) = (v["id"].as_str(), v["started"].as_u64()) {
                     s.id = Some(id.to_string());
-                    s.started = at;
+                    // another version's cursors are still drawn by it, and don't take this one's motion
+                    s.started = if v["version"] == install::VERSION { at } else { 0 };
                 }
             }
         }
@@ -190,7 +193,7 @@ impl Ext {
             Some(id) => {
                 s.id = Some(id.to_string());
                 s.started = now();
-                let saved = json!({"id": id, "started": s.started}).to_string();
+                let saved = json!({"id": id, "started": s.started, "version": install::VERSION}).to_string();
                 let _ = std::fs::write(self.state().join("session.json"), saved);
                 s.id.clone()
             }
@@ -280,6 +283,12 @@ fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Va
         if asked.headed && !args.iter().any(|a| a == "--headed") {
             argv.push("--headed".to_string());
         }
+        // its answer comes when the action is done; it goes on giving the focus back to the person behind it
+        let headed = asked.headed || args.iter().any(|a| a == "--headed");
+        let ahead = !(cli::reads(args) || cli::scoped(args) || headed);
+        if ahead {
+            argv.push("--answer-first".to_string());
+        }
         argv.extend(args.iter().cloned());
         let vars = x.env(&home);
         let call = Call {
@@ -289,6 +298,7 @@ fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Va
             unset: session::unset(),
             cwd: &job.work,
             timeout: asked.timeout,
+            ahead,
         };
         let ran = cli::run(&call, &|| job.cancelled())?;
         if ran.cancelled {
@@ -421,6 +431,9 @@ fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> any
         env["data"]["details"]["witness_diff"].as_array().is_some_and(|w| w.iter().any(|d| d == "window_count"));
     // what it did is known already: nothing to wait for
     let sure = counted || env["data"]["disposition"]["delivery"] == "delivered_verified";
+    if !sure {
+        std::thread::sleep(LANDS);
+    }
     let mut tries = 0;
     let seen = loop {
         tries += 1;
