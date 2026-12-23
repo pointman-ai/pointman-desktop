@@ -129,11 +129,81 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     // as it was: sent, and a second send stops again
     let again = json!({"actions": [["click", "Send", at(3)]]});
     let (r, shown) = go(&mut chat, json!([]), vec![again], Some(*p));
-    assert!(matches!(r.end, End::NeedsApproval(_)), "{:?}", r.end);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    assert_eq!(p.json()["again"], "A button called \"Send\" was already pressed once, when the words beside it were different. It may be the same one. Press again?");
     assert_eq!(chat.sent, ["hi"]);
     assert!(shown[0].contains("The person agreed to this, and it's done, once: click button Send"), "{shown:?}");
     let plan = r#"You had planned to do this after it, in this order: [["set","Message","more"]]."#;
     assert!(shown[0].contains(plan), "the rest of the batch is told again: {shown:?}");
+}
+
+/// A shop with two plans, each with its own Buy.
+#[derive(Default)]
+struct Shop {
+    looks: usize,
+    bought: Vec<String>,
+    /// Buying shows beside its button.
+    tells: bool,
+}
+
+impl Desk for Shop {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            self.looks += 1;
+            let plan = |n: usize, name: &str| {
+                let owned = self.tells && self.bought.contains(&format!("e{n}"));
+                json!({"role": "listitem", "name": name, "children": [
+                    {"role": "statictext", "name": if owned { format!("{name}, yours") } else { name.to_string() }},
+                    {"role": "button", "name": "Buy", "ref_id": format!("@s{}:e{n}", self.looks)}]})
+            };
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Shop", "complete": true,
+                "window": {"id": "w-1", "title": "Plans"}, "snapshot_id": format!("s{}", self.looks),
+                "tree": {"role": "window", "name": "Plans", "children": [plan(1, "Small"), plan(2, "Large")]}}}));
+        }
+        self.bought.push(args[1].rsplit(':').next().unwrap().into());
+        Ok(json!({"ok": true, "command": args[0], "data": {}}))
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+/// Presses these Buys, each with a yes: what each question said first.
+fn buys(shop: &mut Shop, which: &[usize]) -> Vec<Value> {
+    let mut yes = None;
+    let ask = |n: &usize| {
+        let mut mind = Script(vec![json!({"actions": [["click", "Buy", at(*n)]]})], vec![]);
+        let until = Instant::now() + Duration::from_secs(20);
+        let r = operator::run(shop, &mut mind, &goal(json!([])), until, yes.take()).unwrap();
+        let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+        let again = p.json()["again"].clone();
+        yes = Some(*p);
+        again
+    };
+    which.iter().map(ask).collect()
+}
+
+#[test]
+fn a_second_yes_is_told_it_was_done_before() {
+    let mut shop = Shop::default();
+    let said = buys(&mut shop, &[2, 2, 2]);
+    assert_eq!(
+        said,
+        [
+            Value::Null,
+            json!("Already pressed once; the window shows no change. Press again?"),
+            json!("Already pressed 2 times; the window shows no change. Press again?")
+        ]
+    );
+    assert_eq!(shop.bought, ["e2", "e2"], "the last one waits for its yes");
+}
+
+#[test]
+fn a_buy_that_changed_the_words_beside_it_is_still_known() {
+    let mut shop = Shop { tells: true, ..Default::default() };
+    let said = buys(&mut shop, &[2, 2]);
+    assert_eq!(said[1], "A button called \"Buy\" was already pressed once, when the words beside it were different. It may be the same one. Press again?");
 }
 
 /// A list that reuses its rows, as a Mac table does: an old ref presses whatever is in that row now.
@@ -424,7 +494,7 @@ fn the_command_pauses_and_resumes() {
     let run = |p: Value| node.run("desktop.operate", p);
     let r = run(json!({"goal": "Go back", "app": "Finder", "agent": "a"})).unwrap().result;
     assert_eq!((&r["state"], &r["approve"]["name"]), (&json!("needs_approval"), &json!("Forward")), "{r}");
-    assert_eq!(r["approve"]["app"], "Finder");
+    assert_eq!((&r["approve"]["app"], &r["approve"]["again"]), (&json!("Finder"), &Value::Null));
     assert!(fake.calls_of("clear").is_empty());
     let id = r["resume"].as_str().unwrap().to_string();
     assert!(r["text"].as_str().unwrap().contains(&id), "a tool's agent sees only the text");

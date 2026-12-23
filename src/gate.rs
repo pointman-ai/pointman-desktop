@@ -11,6 +11,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::clip;
+use crate::outline::Line;
 
 /// What the operator can ask for: one word for each thing, so an `allow` for `click` isn't missed for a `toggle`. `text` goes with `set` and `type`.
 pub const VERBS: [&str; 9] = ["click", "set", "type", "clear", "select", "expand", "collapse", "scroll", "focus"];
@@ -530,12 +531,51 @@ pub struct Pending {
     pub certain: bool,
     /// What the model had listed to do after it.
     pub next: Vec<Action>,
+    /// What was done before it, kept while it waits.
+    pub done: Vec<Done>,
+    /// Said first when it was done before: a second yes to Buy buys twice.
+    pub again: Option<String>,
+}
+
+/// An action that was done, and the window just before it.
+#[derive(Debug, Clone)]
+pub struct Done {
+    pub action: Action,
+    pub target: Target,
+    pub was: Vec<Line>,
+}
+
+/// What to say when `a` on `t` was done before; `now` is the window as it is.
+fn again(a: &Action, t: &Target, done: &[Done], now: &[Line]) -> Option<String> {
+    let (did, again) = if a.verb == "click" { ("pressed", "Press again?") } else { ("done", "Do it again?") };
+    let times = |n: usize| if n == 1 { "once".into() } else { format!("{n} times") };
+    let alike = |d: &&Done| {
+        (&d.action.verb, &d.action.text, &d.target.role, &d.target.name) == (&a.verb, &a.text, &t.role, &t.name)
+    };
+    let alike: Vec<&Done> = done.iter().filter(alike).collect();
+    let beside = |d: &Target| (d.page && t.page) || d.near == t.near;
+    let same: Vec<&&Done> = alike.iter().filter(|d| d.target.within == t.within && beside(&d.target)).collect();
+    if let Some(last) = same.last() {
+        let since = if last.was == now { "shows no change" } else { "has changed since" };
+        return Some(format!("Already {did} {}; the window {since}. {again}", times(same.len())));
+    }
+    // a press can change the words beside its own button, so this may be the same one
+    (!alike.is_empty()).then(|| {
+        let (role, name, times) = (&t.role, shortened(&t.name), times(alike.len()));
+        format!("A {role} called {name:?} was already {did} {times}, when the words beside it were different. It may be the same one. {again}")
+    })
 }
 
 impl Pending {
     pub fn new(action: Action, target: Target, why: String, all: &[Target]) -> Pending {
         let certain = target.only(all, Target::same_for_a_yes).is_some();
-        Pending { action, target, why, fields: fields(all), certain, next: Vec::new() }
+        Pending { action, target, why, fields: fields(all), certain, next: Vec::new(), done: Vec::new(), again: None }
+    }
+
+    /// With what was done before it; `now` is the window as it is.
+    pub fn after(self, done: &[Done], now: &[Line]) -> Pending {
+        let again = again(&self.action, &self.target, done, now);
+        Pending { done: done.to_vec(), again, ..self }
     }
 
     /// The approved element in the window as it is now; an error says what changed since the yes was asked for.
@@ -573,7 +613,7 @@ impl Pending {
         let fields = filled.map(|f| json!({"name": shortened(&f.name), "value": value(f)})).collect();
         json!({"action": self.action.verb, "role": self.target.role, "name": self.target.name,
             "text": self.action.text, "in": self.target.within, "beside": some(beside), "selected": some(selected), "fields": some(fields),
-            "why": self.why})
+            "why": self.why, "again": self.again})
     }
 }
 
@@ -1074,5 +1114,21 @@ mod tests {
             let p = ask(&used("50 GB"));
             assert!(p.still(&used("50 GB")).is_ok() && p.still(&used("200 GB")).is_err(), "{role}");
         }
+    }
+
+    #[test]
+    fn a_question_says_what_was_done_before() {
+        let send = Target { near: vec!["Sam".to_string()].into(), ..el("button", "Send") };
+        let all = [send.clone()];
+        let line = |s: &str| {
+            crate::outline::lines(&json!({"tree": {"role": "window", "children": [{"role": "statictext", "name": s}]}}))
+        };
+        let done = |verb: &str, t: &Target| Done { action: act(verb, None), target: t.clone(), was: line("before") };
+        let said = |done: &[Done], now: &str| {
+            Pending::new(act("click", None), send.clone(), String::new(), &all).after(done, &line(now)).again
+        };
+        assert_eq!(said(&[done("click", &el("button", "Buy")), done("focus", &send)], "before"), None);
+        assert!(said(&[done("click", &send)], "before").unwrap().contains("once; the window shows no change"));
+        assert!(said(&[done("click", &send)], "after").unwrap().contains("once; the window has changed since"));
     }
 }
