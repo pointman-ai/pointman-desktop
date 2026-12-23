@@ -8,16 +8,13 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::cli::clip_middle;
+use crate::cli::{clip_middle, reads};
 use crate::outline::{self, Line};
 
 /// How many looks are kept: agent-desktop itself keeps a session's newest 128 snapshots.
 const KEPT: usize = 128;
 /// How many lines that are gone an answer has.
 const GONE: usize = 10;
-/// The commands that change nothing: after any other, what was seen before may not be so.
-const READS: [&str; 10] =
-    ["snapshot", "find", "get", "is", "wait", "screenshot", "status", "version", "permissions", "skills"];
 /// The elements whose value is what someone put in them, not which element it is.
 const INPUTS: [&str; 4] = ["textfield", "combobox", "slider", "incrementor"];
 /// The commands that change something, so are followed by a look.
@@ -100,7 +97,7 @@ impl Looks {
     /// `args` are about to be run: unless they only read, what was seen of that app may not be so any more. Of every
     /// app, when they don't say which.
     pub fn acting(&mut self, agent: &str, args: &[String]) {
-        if args.first().is_some_and(|c| READS.contains(&c.as_str()) || c.starts_with("list-")) {
+        if reads(args) || args.first().is_some_and(|c| c == "wait") {
             return;
         }
         let app = match self.of(agent, args) {
@@ -184,7 +181,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 pub fn refs(args: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for a in args {
-        let parts: Vec<&str> = if args[0] == "batch" { a.split('"').collect() } else { vec![own(a).1] };
+        let parts: Vec<&str> = if is_batch(args) { a.split('"').collect() } else { vec![own(a).1] };
         for r in parts.into_iter().filter(|p| is_ref(p)) {
             if !out.iter().any(|o| o == r) {
                 out.push(r.to_string());
@@ -198,13 +195,17 @@ pub fn refs(args: &[String]) -> Vec<String> {
 pub fn with_refs(args: &[String], to: &HashMap<String, String>) -> Vec<String> {
     let new = |r: &str| to.get(r).cloned().unwrap_or_else(|| r.to_string());
     let one = |a: &String| {
-        if args[0] == "batch" {
+        if is_batch(args) {
             return a.split('"').map(new).collect::<Vec<_>>().join("\"");
         }
         let (flag, r) = own(a);
         format!("{flag}{}", new(r))
     };
     args.iter().map(one).collect()
+}
+
+fn is_batch(args: &[String]) -> bool {
+    args.iter().find(|a| !a.starts_with("--")).is_some_and(|a| a == "batch")
 }
 
 /// A word as its flag, with the `=`, and what may be a ref.
@@ -744,6 +745,7 @@ mod tests {
         assert_eq!(turn(&["click", "@s1:e2"]), (1, "click @s2:e4".into()));
         assert_eq!(turn(&["snapshot", "--root=@s1:e2"]), (1, "snapshot --root=@s2:e4".into()));
         assert_eq!(turn(&["type", "@s1:e2", "see @s1:e2"]), (1, "type @s2:e4 see @s1:e2".into()));
+        assert_eq!(turn(&["--headed", "batch", r#"["@s1:e2"]"#]), (1, r#"--headed batch ["@s2:e4"]"#.into()));
         assert_eq!(
             turn(&["batch", r#"[{"ref_id":"@s1:e2"},{"ref_id": "@s1:e20"}]"#]),
             (2, r#"batch [{"ref_id":"@s2:e4"},{"ref_id": "@s1:e20"}]"#.into())

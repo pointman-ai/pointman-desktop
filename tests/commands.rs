@@ -8,10 +8,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::*;
-use pointman_extension::testing::RunOptions;
+use pointman_extension::testing::{Done, RunOptions};
 use serde_json::json;
 
 const MAC: bool = cfg!(target_os = "macos");
+
+/// The name of the one file a call posted.
+fn name(done: &Done) -> String {
+    assert_eq!(done.outputs.len(), 1, "{:?}", done.outputs);
+    done.outputs[0].path.rsplit('/').next().unwrap().to_string()
+}
 
 #[test]
 fn a_call_answers_its_envelope_and_a_line() {
@@ -44,6 +50,9 @@ fn a_step_answers_in_its_text() {
     let look = step(json!(["snapshot", "--app", "Finder"]));
     assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
+    assert!(fake.calls_of("cursor-overlay").is_empty(), "looking sets no cursor");
+    assert!(step(json!(["click", "@s1:e1"]))["text"].as_str().unwrap().starts_with("click, delivered\n"));
+    assert_eq!(fake.calls_of("cursor-overlay").len(), usize::from(MAC), "acting does");
     let e = step(json!(["nonsense"]));
     assert_eq!((&e["ok"], &e["error"]["code"]), (&json!(false), &json!("INVALID_ARGS")));
     assert_eq!(e["error"]["disposition"]["retry"], "safe");
@@ -51,7 +60,7 @@ fn a_step_answers_in_its_text() {
 
     let shot = node.run("desktop.step", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
     assert_eq!(shot.outputs.len(), 1);
-    assert!(shot.result["text"].as_str().unwrap().contains("posted as screenshot-1.png"), "{}", shot.result);
+    assert!(shot.result["text"].as_str().unwrap().contains(&format!("posted as {}", name(&shot))), "{}", shot.result);
     let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
     assert!(e.contains("Physical input is off on testbox"), "{e}");
 }
@@ -113,10 +122,11 @@ fn an_older_ref_acts_on_its_own_row_or_not_at_all() {
 fn every_agent_has_its_own_cursor_in_one_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    let snap = json!({"args": ["snapshot", "--app", "Finder"], "agent": "patchbay", "doing": "opening the render"});
-    node.run("desktop.run", snap.clone()).unwrap();
+    let act = |agent: &str| json!({"args": ["click", "@s1:e1"], "agent": agent, "doing": "opening the render"});
+    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "patchbay", "doing": "looking"})).unwrap();
+    node.run("desktop.run", act("patchbay")).unwrap();
     node.run("desktop.run", json!({"args": ["click", "@s1:e1"], "agent": "@deskprobe"})).unwrap();
-    node.run("desktop.run", snap).unwrap();
+    node.run("desktop.run", act("patchbay")).unwrap();
 
     if !MAC {
         assert!(fake.calls_of("session").is_empty() && fake.calls_of("cursor-overlay").is_empty());
@@ -133,12 +143,13 @@ fn every_agent_has_its_own_cursor_in_one_session() {
     assert_eq!(
         labels,
         [("patchbay".into(), "@patchbay: opening the render".into()), ("deskprobe".into(), "@deskprobe".into())],
-        "a cursor for each agent, set once while its label stays"
+        "a cursor for each agent, set for its first action and once while its label stays: looking moves none"
     );
+    assert!(cursors.iter().all(|c| c.flag("--travel-ms").as_deref() == Some("30,30")), "no waiting on its travel");
     for c in fake.calls_of("snapshot").iter().chain(&fake.calls_of("click")) {
         assert_eq!(c.flag("--session").as_deref(), Some("run-1"), "{:?}", c.args);
     }
-    assert_eq!(fake.calls_of("click")[0].flag("--agent-id").as_deref(), Some("deskprobe"));
+    assert_eq!(fake.calls_of("click")[1].flag("--agent-id").as_deref(), Some("deskprobe"));
 }
 
 #[test]
@@ -148,12 +159,12 @@ fn an_ended_session_starts_again_once() {
     }
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    node.run("desktop.run", json!({"args": ["click"], "agent": "a"})).unwrap();
     fake.end("run-1");
-    let done = node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    let done = node.run("desktop.run", json!({"args": ["click"], "agent": "a"})).unwrap();
     assert_eq!(done.result["ok"], true, "{}", done.result);
-    let snaps = fake.calls_of("snapshot");
-    assert_eq!(snaps.iter().map(|c| c.flag("--session").unwrap()).collect::<Vec<_>>(), ["run-1", "run-1", "run-2"]);
+    let clicks = fake.calls_of("click");
+    assert_eq!(clicks.iter().map(|c| c.flag("--session").unwrap()).collect::<Vec<_>>(), ["run-1", "run-1", "run-2"]);
     assert_eq!(fake.calls_of("cursor-overlay").len(), 2, "the new session gets the agent's cursor again");
 }
 
@@ -197,11 +208,13 @@ fn a_screenshot_is_posted_not_answered() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let done = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
-    assert_eq!(done.result["data"]["file"], "screenshot-1.png");
+    assert_eq!(done.result["data"]["file"], name(&done));
     assert!(!done.result.to_string().contains("iVBORw0KGgo"), "no base64 in the answer");
     assert_eq!(done.outputs.len(), 1);
     assert_eq!(done.outputs[0].kind, "image");
-    assert!(done.result["text"].as_str().unwrap().ends_with("posted screenshot-1.png"));
+    assert!(done.result["text"].as_str().unwrap().ends_with(&format!("posted {}", name(&done))));
+    let another = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Mail"], "agent": "b"})).unwrap();
+    assert_ne!(name(&another), name(&done), "the board keeps one file per name: each job's picture is its own");
 
     let to_file = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder", "out.png"]})).unwrap();
     assert_eq!(to_file.outputs.len(), 1, "a file it wrote where it ran is posted too");
@@ -213,7 +226,9 @@ fn a_huge_answer_goes_back_as_a_file() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let done = node.run("desktop.run", json!({"args": ["big"]})).unwrap();
-    assert_eq!(done.result["data"]["file"], "snapshot.json");
+    assert_eq!(done.result["data"]["file"], name(&done));
+    let another = node.run("desktop.run", json!({"args": ["big"], "agent": "b"})).unwrap();
+    assert_ne!(name(&another), name(&done), "a window's text is its job's own file too");
     assert!(done.result.to_string().len() < 2000);
     assert_eq!(done.outputs[0].kind, "document");
 }
