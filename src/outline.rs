@@ -58,7 +58,7 @@ impl Line {
         Line { depth, role, words: s, state, at }
     }
 
-    fn show(&self, words: usize) -> String {
+    pub fn show(&self, words: usize) -> String {
         let at = self.at.as_deref().map(|r| format!("{r} ")).unwrap_or_default();
         format!("{}{at}{}{}", " ".repeat(self.depth), clip(&self.words, words), self.state)
     }
