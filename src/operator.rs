@@ -146,7 +146,7 @@ fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, String>
 /// lines, or a long one, is shown again as it is: quoted, so its lines can't pass for elements.
 fn shown(seen: &Seen, max: usize) -> String {
     let mut s = format!("{}\n{}", seen.head, outline::fit(&seen.lines, max));
-    for t in seen.targets.iter().filter(|t| t.is_field()) {
+    for t in seen.targets.iter().filter(|t| t.holds_text()) {
         if t.value.contains('\n') || t.value.chars().count() > 80 {
             let at = t.ref_id.rsplit(':').next().unwrap_or_default();
             s.push_str(&format!("\n{at}'s exact text: {}", json!(clip(&t.value, max / 3))));
@@ -160,7 +160,7 @@ fn argv(a: &Action, t: &Target) -> Vec<String> {
     let verb = if a.verb == "set" { "set-value" } else { &a.verb };
     let mut v = words(&[verb]);
     match &a.text {
-        Some(text) if matches!(a.verb.as_str(), "set" | "type" | "select") => {
+        Some(text) if gate::WITH_TEXT.contains(&a.verb.as_str()) => {
             v.extend(words(&["--", &t.ref_id, text]));
         }
         _ => v.push(t.ref_id.clone()),
@@ -183,7 +183,7 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
         .map(|a| {
             let get = |i: usize| a.get(i).and_then(Value::as_str).map(String::from);
             let verb = get(0).ok_or("an action is a list: [\"click\", \"e3\"]")?;
-            let needs_text = matches!(verb.as_str(), "set" | "type" | "select");
+            let needs_text = gate::WITH_TEXT.contains(&verb.as_str());
             if needs_text && get(2).is_none() {
                 return Err(format!("{verb} needs a text"));
             }
@@ -227,7 +227,17 @@ impl Loop<'_> {
         let Some(t) = found else {
             return Ok(Did::Not(format!("{} isn't there any more, or there's more than one like it now", said(a, t))));
         };
-        let pause = |why| Ok(Did::Pause(Box::new(Pending::new(a.clone(), t.clone(), why, &now.targets))));
+        let pause = |why| {
+            let p = Pending::new(a.clone(), t.clone(), why, &now.targets);
+            if !p.certain {
+                // nobody can agree to one of several alike: the yes could land on another
+                return Ok(Did::Not(format!(
+                    "{} needs the person's yes, and the window doesn't tell it from others like it",
+                    said(a, &t)
+                )));
+            }
+            Ok(Did::Pause(Box::new(p)))
+        };
         match gate::check(a, &t, &now.targets, &self.goal.allow) {
             Verdict::Allowed if !now.whole => {
                 pause("the call allowed it, but the window couldn't be read whole".into())

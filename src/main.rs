@@ -552,12 +552,14 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             let id = format!("op_{:x}", SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
             out["state"] = "needs_approval".into();
             out["resume"] = json!(id);
-            out["approve"] = pending.json();
+            let mut approve = pending.json();
+            approve["app"] = json!(goal.app);
             let text = format!(
                 "Needs a yes: {}\nNot done yet. Ask your person about exactly this; after their yes, call again with \
                  resume {id}. It covers this one action.",
-                pending.json()
+                approve
             );
+            out["approve"] = approve;
             let mut all = lock(&x.paused);
             all.retain(|_, w| w.at.elapsed() < PAUSED_FOR);
             if all.len() >= PAUSED_MAX {

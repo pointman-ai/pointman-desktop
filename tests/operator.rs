@@ -111,6 +111,7 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     let (r, _) = go(&mut chat, allow, vec![batch], None);
     let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
     assert_eq!((p.json()["name"].clone(), chat.message.as_str()), (json!("Send"), "hi"));
+    assert_eq!(p.json()["fields"], json!([{"name": "Message", "value": "hi"}]), "what the yes sends");
     assert!(chat.sent.is_empty() && chat.acts.len() == 1, "nothing after the stop ran: {:?}", chat.acts);
 
     // the message changed while the person was asked: their yes wasn't to this one
@@ -138,7 +139,7 @@ impl Desk for People {
         if args[0] == "snapshot" {
             let row = |(i, who): (usize, &&str)| {
                 json!({"role": "row", "children": [{"role": "statictext", "name": who},
-                    {"role": "link", "name": "Details", "ref_id": format!("@s1:e{}", i + 1)}]})
+                    {"role": "disclosure", "name": "Details", "ref_id": format!("@s1:e{}", i + 1)}]})
             };
             let rows: Vec<Value> = self.rows.iter().enumerate().map(row).collect();
             return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "People", "complete": true,
@@ -166,6 +167,30 @@ fn a_moved_row_is_still_the_one_the_model_chose() {
     let until = Instant::now() + Duration::from_secs(20);
     operator::run(&mut people, &mut mind, &goal(json!([])), until, None).unwrap();
     assert_eq!(people.pressed, ["Ann", "Dan"], "e2 was Dan's when the model saw it, and is Ann's now");
+}
+
+/// Two Sends nothing tells apart: the person isn't asked, since their yes could press the other.
+#[test]
+fn one_of_several_alike_isnt_asked_about() {
+    struct Twins(usize);
+    impl Desk for Twins {
+        fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+            self.0 += usize::from(args[0] != "snapshot");
+            let send = |n: u8| json!({"role": "button", "name": "Send", "ref_id": format!("@s1:e{n}")});
+            Ok(json!({"ok": true, "command": args[0], "data": {"app": "Chat", "complete": true, "snapshot_id": "s1",
+                "window": {"id": "w-1", "title": "Sam"},
+                "tree": {"role": "window", "name": "Sam", "children": [send(1), send(2)]}}}))
+        }
+        fn check(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _: &str) {}
+    }
+    let (mut twins, mut mind) = (Twins(0), Script(vec![json!({"actions": [["click", "e1"]]})], vec![]));
+    let until = Instant::now() + Duration::from_secs(20);
+    let r = operator::run(&mut twins, &mut mind, &goal(json!([])), until, None).unwrap();
+    assert!(matches!(r.end, End::Stuck(_)) && twins.0 == 0, "{:?}", r.end);
+    assert!(mind.1[1].contains("doesn't tell it from others like it"), "{:?}", mind.1);
 }
 
 /// The outline would show both as `a b`, and a model that can't see its own line break does it again.
@@ -261,6 +286,7 @@ fn the_command_pauses_and_resumes() {
     let run = |p: Value| node.run("desktop.operate", p);
     let r = run(json!({"goal": "Go back", "app": "Finder", "agent": "a"})).unwrap().result;
     assert_eq!((&r["state"], &r["approve"]["name"]), (&json!("needs_approval"), &json!("Forward")), "{r}");
+    assert_eq!(r["approve"]["app"], "Finder");
     assert!(fake.calls_of("clear").is_empty());
     let id = r["resume"].as_str().unwrap().to_string();
     assert!(r["text"].as_str().unwrap().contains(&id), "a tool's agent sees only the text");
