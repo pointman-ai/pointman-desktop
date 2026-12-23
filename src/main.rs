@@ -346,11 +346,7 @@ fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 /// that window since this process started. The action is done by now, so a look that fails is said, never an error.
 fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> anyhow::Result<Option<String>> {
     let Some(look) = lock(&x.looks).of(&asked.agent, &asked.args) else { return Ok(None) };
-    // a stale ref's agent has the wrong picture: all of it again
-    let before = match env["ok"] == true && !look.is_part() {
-        true => lock(&x.looks).before(&asked.agent, &look).map(|l| l.lines.clone()),
-        false => None,
-    };
+    let mut before = None;
     let counted =
         env["data"]["details"]["witness_diff"].as_array().is_some_and(|w| w.iter().any(|d| d == "window_count"));
     // what it did is known already: nothing to wait for
@@ -363,6 +359,11 @@ fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> any
             Err(e) if e.is::<pointman_extension::Cancelled>() => return Err(e),
             Err(e) => return Ok(Some(format!("Couldn't look at the window after it: {e:#}"))),
         };
+        // a stale ref's agent has the wrong picture: all of it again
+        if env["ok"] == true && !look.is_part() {
+            let window = seen["data"]["window"]["id"].as_str().unwrap_or_default();
+            before = lock(&x.looks).before(&asked.agent, window, &look.how);
+        }
         let same = before.as_ref().is_some_and(|b| looks::changed(b, &outline::lines(&seen["data"])).is_none());
         if seen["ok"] != true || !same || sure || tries == LOOKS {
             break seen;

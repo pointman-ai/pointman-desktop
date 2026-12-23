@@ -55,15 +55,15 @@ pub struct Look {
 pub struct Looks(VecDeque<Look>);
 
 impl Looks {
-    /// Keeps the snapshot in `data`, if there is one, as what `agent` saw with `args`.
+    /// Keeps the snapshot in `data`, if there is one, as what `agent` saw with `args`. A `find`'s refs have a
+    /// snapshot too, but only its app is known.
     pub fn keep(&mut self, agent: &str, args: &[String], data: &Value) {
-        let (Some(snapshot), true) = (data["snapshot_id"].as_str(), data["tree"].is_object()) else { return };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let Some(snapshot) = data["snapshot_id"].as_str() else { return };
         self.0.push_back(Look {
             agent: agent.into(),
             snapshot: snapshot.into(),
-            app: text(&data["app"]),
-            window: text(&data["window"]["id"]),
+            app: data["app"].as_str().or(flag(args, "--app")).unwrap_or_default().into(),
+            window: data["window"]["id"].as_str().or(flag(args, "--window-id")).unwrap_or_default().into(),
             how: how(args),
             lines: outline::lines(data),
         });
@@ -81,9 +81,10 @@ impl Looks {
         self.0.iter().rev().find(has).or_else(last).cloned()
     }
 
-    /// What `agent` last saw of `like`'s window, looking the same way.
-    pub fn before(&self, agent: &str, like: &Look) -> Option<&Look> {
-        self.0.iter().rev().find(|l| l.agent == agent && l.window == like.window && l.how == like.how)
+    /// What `agent` last saw of `window`, looking the same way.
+    pub fn before(&self, agent: &str, window: &str, how: &[String]) -> Option<Vec<Line>> {
+        let same = |l: &&Look| l.agent == agent && l.window == window && l.how == how && !l.lines.is_empty();
+        self.0.iter().rev().find(same).map(|l| l.lines.clone())
     }
 }
 
@@ -93,7 +94,8 @@ impl Look {
     pub fn again(&self) -> Vec<String> {
         let mut args = vec!["snapshot".to_string(), "--compact".to_string()];
         if !self.is_part() {
-            args.extend(["--window-id".to_string(), self.window.clone()]);
+            let (by, which) = if self.window.is_empty() { ("--app", &self.app) } else { ("--window-id", &self.window) };
+            args.extend([by.to_string(), which.clone()]);
         }
         args.extend(self.how.iter().cloned());
         args
@@ -221,11 +223,17 @@ mod tests {
         looks.keep("a", &args(&["snapshot", "--app", "Probe", "-i"]), &data("s1", 0));
         let look = looks.of("a", &args(&["click", "@s1:e2"])).unwrap();
         assert_eq!(look.again(), ["snapshot", "--compact", "--window-id", "w-1", "--interactive-only"]);
-        assert!(looks.before("a", &look).is_some() && looks.before("b", &look).is_none(), "each agent has its own");
+        let before = |agent: &str, window: &str| looks.before(agent, window, &look.how).is_some();
+        assert!(before("a", "w-1") && !before("b", "w-1") && !before("a", "w-2"), "each agent and window has its own");
         let batch = r#"[{"command":"click","args":{"ref_id":"@s1:e2"}}]"#;
         assert!(looks.of("a", &args(&["batch", batch])).is_some());
         assert!(looks.of("a", &args(&["press", "escape", "--app", "Probe"])).is_some());
         assert!(looks.of("a", &args(&["click", "@s9:e2"])).is_none());
+
+        let found = json!({"snapshot_id": "s2", "matches": []});
+        looks.keep("a", &args(&["find", "--app", "Probe", "--name", "Row 1"]), &found);
+        let look = looks.of("a", &args(&["click", "@s2:e1"])).unwrap();
+        assert_eq!(look.again(), ["snapshot", "--compact", "--app", "Probe"]);
 
         looks.keep("a", &args(&["snapshot", "--root", "@s1:e2"]), &data("s1", 0));
         let part = looks.of("a", &args(&["click", "@s1:e2"])).unwrap();

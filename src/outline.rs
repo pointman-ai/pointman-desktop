@@ -182,7 +182,12 @@ pub fn answer(env: &Value, max: usize) -> String {
         return format!("{}{could}", summary(env));
     }
     if d["tree"].is_object() {
-        return format!("{}\n{}", head(d), fit(&lines(d), max));
+        // `--wait-for` answers an action with its own snapshot
+        let act = match d["after_action"]["disposition"]["delivery"].as_str() {
+            Some(delivery) => format!("{}, {delivery}\n", env["command"].as_str().unwrap_or("done")),
+            None => String::new(),
+        };
+        return format!("{act}{}\n{}", head(d), fit(&lines(d), max));
     }
     if let Some(found) = d["matches"].as_array() {
         let id = d["snapshot_id"].as_str().unwrap_or_default();
@@ -293,6 +298,10 @@ mod tests {
         let click = json!({"ok": true, "command": "click", "data": {"disposition": {"delivery": "delivered_verified"},
             "steps": [{"label": "AXPress"}]}});
         assert_eq!(answer(&click, 4000), "click, delivered_verified");
+        let mut waited = snap(json!([]));
+        waited["command"] = json!("click");
+        waited["data"]["after_action"] = json!({"disposition": {"delivery": "delivered_verified"}});
+        assert!(answer(&waited, 4000).starts_with("click, delivered_verified\nChat, general"));
         let get = json!({"ok": true, "command": "get", "data": {"value": "abc"}});
         assert_eq!(answer(&get, 4000), "get\n{\"value\":\"abc\"}");
         let two = json!({"ok": false, "command": "snapshot", "error": {"code": "AMBIGUOUS_TARGET", "message": "Two",
