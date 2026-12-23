@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
+use desktop::looks::{self, Looks, Now};
 use desktop::{install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
@@ -34,6 +35,9 @@ const HEALTH_KEPT: Duration = Duration::from_secs(60);
 const ANSWER_MAX: usize = 512 * 1024;
 /// A step's answer, in characters, unless it asks for more.
 const STEP_MAX: u64 = 3600;
+/// After an action that shows nothing yet, the window is looked at again this many times, this far apart.
+const LOOKS: usize = 3;
+const SETTLE: Duration = Duration::from_millis(250);
 /// How each agent's cursor moves: agent-desktop holds the action until the cursor has arrived (up to 900 ms, twice),
 /// so it takes the shortest, straightest way it allows.
 const CURSOR_MOTION: [&str; 6] = ["--travel-ms", "30,30", "--tremor", "0", "--overshoot", "0"];
@@ -60,6 +64,7 @@ struct Ext {
     /// The last install's error; held while one runs.
     installing: Mutex<Option<String>>,
     session: Mutex<Shared>,
+    looks: Mutex<Looks>,
     health: Mutex<Option<(Instant, Result<Value, String>)>>,
 }
 
@@ -296,7 +301,11 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
 
 /// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
 fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
-    let (mut answer, shot) = call_and_post(x, job, &asked(x, job)?)?;
+    let asked = asked(x, job)?;
+    lock(&x.looks).acting(&asked.agent, &asked.args);
+    let (mut answer, shot) = call_and_post(x, job, &asked)?;
+    // a ref from here may be used in a step
+    lock(&x.looks).keep(&asked.agent, &asked.args, &answer["data"], true);
     let text = cli::summary(&answer);
     let size = answer.to_string().len();
     if size > ANSWER_MAX {
@@ -316,15 +325,123 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 }
 
 /// desktop.step, the `desktop_run` tool: the same command, answered as short text (the node gives a tool's agent only
-/// the result's `text`), with the error's code and disposition to branch on.
+/// the result's `text`), with the error's code and disposition to branch on. An action's answer has what it changed.
 fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
-    let (env, _) = call_and_post(x, job, &asked(x, job)?)?;
-    let mut out = json!({"ok": env["ok"], "text": outline::answer(&env, max), "machine": x.h.machine()});
+    let mut asked = asked(x, job)?;
+    let env = match newest_refs(x, job, &mut asked)? {
+        Some(refused) => refused,
+        None => {
+            lock(&x.looks).acting(&asked.agent, &asked.args);
+            call_and_post(x, job, &asked)?.0
+        }
+    };
+    let mut text = outline::answer(&env, max);
+    if looks::wanted(&env) {
+        if let Some(seen) = look_after(x, job, &asked, &env, max)? {
+            text = format!("{text}\n{seen}");
+        }
+    }
+    let mut looks = lock(&x.looks);
+    looks.keep(&asked.agent, &asked.args, &env["data"], true);
+    for r in env["data"]["results"].as_array().into_iter().flatten() {
+        looks.keep(&asked.agent, &[], &r["data"], true);
+    }
+    drop(looks);
+    let mut out = json!({"ok": env["ok"], "text": text, "machine": x.h.machine()});
     if env["ok"] != true {
         out["error"] = json!({"code": env["error"]["code"], "disposition": env["error"]["disposition"]});
     }
     Ok(out)
+}
+
+/// Each older ref in what was asked becomes the newest look's ref for the same line: the app may have used its element
+/// for another row since. When no one line is it, nothing is to be run: what to answer instead, as agent-desktop would
+/// a stale ref.
+fn newest_refs(x: &Ext, job: &Job, asked: &mut Asked) -> anyhow::Result<Option<Value>> {
+    if cli::scoped(&asked.args) {
+        return Ok(None);
+    }
+    let mut to = HashMap::new();
+    for r in looks::refs(&asked.args) {
+        let mut now = lock(&x.looks).now(&r);
+        if let Now::Look(look) = &now {
+            let seen = call(x, job, asked, &look.again())?;
+            let mut looks = lock(&x.looks);
+            looks.keep(&asked.agent, &look.again(), &seen["data"], false);
+            now = looks.now(&r);
+        }
+        let (what, how) = match now {
+            Now::Ref(new) => {
+                to.insert(r, new);
+                continue;
+            }
+            Now::Gone(None) => (
+                "is from before the last action, or a look no longer kept".to_string(),
+                "Take a snapshot and use its ref",
+            ),
+            Now::Gone(Some(was)) => (
+                format!("was `{was}`, and can't be told for sure now"),
+                "Use its new ref, from the window as it is now",
+            ),
+            Now::Look(_) => ("is in a window that can't be read now".to_string(), "Take a snapshot and use its ref"),
+        };
+        return Ok(Some(json!({"ok": false, "command": asked.args[0], "error": {"code": "STALE_REF",
+            "message": format!("{r} {what}, so nothing was done."), "suggestion": how,
+            "disposition": {"delivery": "not_delivered"}}})));
+    }
+    asked.args = looks::with_refs(&asked.args, &to);
+    Ok(None)
+}
+
+/// What an action did to its window: the same look again, answered as what changed. None when nobody has looked at
+/// that window since this process started. The action is done by now, so a look that fails is said, never an error.
+fn look_after(x: &Ext, job: &Job, asked: &Asked, env: &Value, max: usize) -> anyhow::Result<Option<String>> {
+    let Some(look) = lock(&x.looks).of(&asked.agent, &asked.args) else { return Ok(None) };
+    let mut before = None;
+    let counted =
+        env["data"]["details"]["witness_diff"].as_array().is_some_and(|w| w.iter().any(|d| d == "window_count"));
+    // what it did is known already: nothing to wait for
+    let sure = counted || env["data"]["disposition"]["delivery"] == "delivered_verified";
+    let mut tries = 0;
+    let seen = loop {
+        tries += 1;
+        let seen = match call(x, job, asked, &look.again()) {
+            Ok(v) => v,
+            Err(e) if e.is::<pointman_extension::Cancelled>() => return Err(e),
+            Err(e) => return Ok(Some(format!("Couldn't look at the window after it: {e:#}"))),
+        };
+        // a stale ref's agent has the wrong picture: all of it again
+        if env["ok"] == true && !look.is_part() {
+            let window = seen["data"]["window"]["id"].as_str().unwrap_or_default();
+            before = lock(&x.looks).before(&asked.agent, window, &look.how);
+        }
+        let same = before.as_ref().is_some_and(|b| looks::changed(b, &outline::lines(&seen["data"])).is_none());
+        if seen["ok"] != true || !same || sure || tries == LOOKS {
+            break seen;
+        }
+        std::thread::sleep(SETTLE);
+    };
+    let mut text = if seen["ok"] == true {
+        lock(&x.looks).keep(&asked.agent, &look.again(), &seen["data"], true);
+        looks::after(before.as_deref(), &seen["data"], max)
+    } else {
+        format!("The window after it: {}", cli::summary(&seen))
+    };
+    // a window opened or closed, or this one is gone: which there are now
+    if counted || seen["ok"] != true {
+        let list = ["list-windows", "--app", &look.app].map(String::from);
+        if let Ok(v) = call(x, job, asked, &list) {
+            let windows: Vec<String> = v["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|w| format!("{} {}", w["id"].as_str().unwrap_or("?"), w["title"].as_str().unwrap_or_default()))
+                .collect();
+            text.push_str(&format!("\n{}'s windows now: {}", look.app, windows.join("; ")));
+        }
+    }
+    Ok(Some(text))
 }
 
 /// A file name made from agent-desktop's `command`: only `[a-z0-9-]`, so it stays in the job's folder.
@@ -538,6 +655,7 @@ fn main() -> anyhow::Result<()> {
         h: ext.handle(),
         installing: Mutex::new(None),
         session: Mutex::new(Shared::default()),
+        looks: Mutex::new(Looks::default()),
         health: Mutex::new(None),
     });
 

@@ -67,5 +67,5 @@ summary = "agent-desktop's version on this machine, and whether it may see and c
 [[tools]]
 name = "desktop_run"
 command = "desktop.step"
-description = "Operate this machine's apps with agent-desktop, one step a call, answered at once: read a window (snapshot, find) as short text with refs, or act on a ref (click, type, press). The desktop guidance has the loop and the rules."
+description = "Operate this machine's apps with agent-desktop, one step a call, answered at once: read a window (snapshot, find) as short text with refs, or act on a ref (click, type, press) and read what it changed. The desktop guidance has the loop and the rules."
 returns = "result"

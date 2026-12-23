@@ -12,12 +12,14 @@ const WORDS: usize = 80;
 /// How long an element's words may be, and how many alike in a row are kept: tried in this order until it fits.
 const TRIES: [(usize, usize); 6] = [(usize::MAX, usize::MAX), (40, 20), (40, 10), (30, 5), (30, 3), (30, 1)];
 
-/// One element: its words, without its ref, so the same element in two snapshots compares equal.
-#[derive(Debug, Clone, PartialEq)]
+/// One element: its words in full, without its ref, so the same element in two snapshots compares equal.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Line {
     pub depth: usize,
     pub role: String,
-    pub words: String,
+    pub name: String,
+    /// Empty when it only says the name or a state again.
+    pub value: String,
     /// Its states, and how many it holds when they aren't here.
     pub state: String,
     /// `e12` when it's of this answer's snapshot, else the whole ref.
@@ -27,14 +29,10 @@ pub struct Line {
 impl Line {
     fn new(v: &Value, depth: usize, snapshot: &str) -> Line {
         let role = v["role"].as_str().unwrap_or("element").to_string();
-        let (name, value) = (words(&v["name"]), words(&v["value"]));
-        let mut s = if role == "statictext" { "text".to_string() } else { role.clone() };
-        if !name.is_empty() {
-            s.push_str(&format!(" {name}"));
-        }
+        let (name, mut value) = (words(&v["name"]), words(&v["value"]));
         // a checkbox's or radio button's 0 or 1 is its `checked`
-        if !value.is_empty() && value != name && !matches!(role.as_str(), "checkbox" | "radiobutton") {
-            s.push_str(&format!(" = {value}"));
+        if value == name || matches!(role.as_str(), "checkbox" | "radiobutton") {
+            value.clear();
         }
         // Chromium says `collapsed` of everything, so only `expanded` tells an agent something
         let states: Vec<&str> = v["states"]
@@ -55,22 +53,38 @@ impl Line {
             Some((id, e)) if id == snapshot => e.to_string(),
             _ => r.to_string(),
         });
-        Line { depth, role, words: s, state, at }
+        Line { depth, role, name, value, state, at }
+    }
+
+    /// Its role, name and value, the last two each shortened by `short`.
+    pub fn words(&self, short: fn(&str, usize) -> String) -> String {
+        let mut s = if self.role == "statictext" { "text".to_string() } else { self.role.clone() };
+        if !self.name.is_empty() {
+            s.push_str(&format!(" {}", short(&self.name, WORDS)));
+        }
+        if !self.value.is_empty() {
+            s.push_str(&format!(" = {}", short(&self.value, WORDS)));
+        }
+        s
     }
 
     fn show(&self, words: usize) -> String {
+        self.with(&clip(&self.words(clip), words))
+    }
+
+    /// `words` where it is, with its ref and states.
+    pub fn with(&self, words: &str) -> String {
         let at = self.at.as_deref().map(|r| format!("{r} ")).unwrap_or_default();
-        format!("{}{at}{}{}", " ".repeat(self.depth), clip(&self.words, words), self.state)
+        format!("{}{at}{words}{}", " ".repeat(self.depth), self.state)
     }
 }
 
 fn words(v: &Value) -> String {
-    let s = match v {
+    match v {
         Value::Null => String::new(),
         Value::String(s) => s.split_whitespace().collect::<Vec<_>>().join(" "),
         other => other.to_string(),
-    };
-    clip(&s, WORDS)
+    }
 }
 
 /// The tree's elements, top to bottom, without the groups that only hold others.
@@ -202,7 +216,12 @@ pub fn answer(env: &Value, max: usize) -> String {
         return format!("{}{could}", summary(env));
     }
     if d["tree"].is_object() {
-        return format!("{}\n{}", head(d), fit(&lines(d), max));
+        // `--wait-for` answers an action with its own snapshot
+        let act = match d["after_action"]["disposition"]["delivery"].as_str() {
+            Some(delivery) => format!("{}, {delivery}\n", env["command"].as_str().unwrap_or("done")),
+            None => String::new(),
+        };
+        return format!("{act}{}\n{}", head(d), fit(&lines(d), max));
     }
     if let Some(found) = d["matches"].as_array() {
         let id = d["snapshot_id"].as_str().unwrap_or_default();
@@ -334,6 +353,10 @@ mod tests {
         let click = json!({"ok": true, "command": "click", "data": {"disposition": {"delivery": "delivered_verified"},
             "steps": [{"label": "AXPress"}]}});
         assert_eq!(answer(&click, 4000), "click, delivered_verified");
+        let mut waited = snap(json!([]));
+        waited["command"] = json!("click");
+        waited["data"]["after_action"] = json!({"disposition": {"delivery": "delivered_verified"}});
+        assert!(answer(&waited, 4000).starts_with("click, delivered_verified\nChat, general"));
         let get = json!({"ok": true, "command": "get", "data": {"value": "abc"}});
         assert_eq!(answer(&get, 4000), "get\n{\"value\":\"abc\"}");
         let two = json!({"ok": false, "command": "snapshot", "error": {"code": "AMBIGUOUS_TARGET", "message": "Two",

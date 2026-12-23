@@ -51,7 +51,7 @@ fn a_step_answers_in_its_text() {
     assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
     assert!(fake.calls_of("cursor-overlay").is_empty(), "looking sets no cursor");
-    assert_eq!(step(json!(["click", "@s1:e1"]))["text"], "click, delivered");
+    assert!(step(json!(["click", "@s1:e1"]))["text"].as_str().unwrap().starts_with("click, delivered\n"));
     assert_eq!(fake.calls_of("cursor-overlay").len(), usize::from(MAC), "acting does");
     let e = step(json!(["nonsense"]));
     assert_eq!((&e["ok"], &e["error"]["code"]), (&json!(false), &json!("INVALID_ARGS")));
@@ -63,6 +63,59 @@ fn a_step_answers_in_its_text() {
     assert!(shot.result["text"].as_str().unwrap().contains(&format!("posted as {}", name(&shot))), "{}", shot.result);
     let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
     assert!(e.contains("Physical input is off on testbox"), "{e}");
+}
+
+#[test]
+fn an_action_answers_what_it_changed() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| {
+        let r = node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+        r["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(step(json!(["press", "escape", "--app", "Finder"])).lines().count(), 1, "nothing seen yet: no look");
+    step(json!(["snapshot", "--app", "Finder"]));
+    assert_eq!(
+        step(json!(["click", "@s1:e1"])),
+        "click, delivered\nChanged (older refs still work for the rest). Finder, Downloads (w-1). Refs: @s2:e1 for e1.\n\
+         + e2 button Forward"
+    );
+    let last = fake.calls_of("snapshot").pop().unwrap();
+    assert!(last.args.ends_with(&["--window-id".into(), "w-1".into()]), "{:?}", last.args);
+    let looks = fake.calls_of("snapshot").len();
+    assert!(step(json!(["click", "@s1:e1"])).contains("\nNothing changed. Finder"));
+    assert_eq!(fake.calls_of("snapshot").len(), looks + 3, "it waits a little for something to change");
+    assert_eq!(fake.calls_of("click").len(), 2, "and never acts twice");
+    step(json!(["list-apps"]));
+    assert_eq!(fake.calls_of("snapshot").len(), looks + 3, "only an action is followed by a look");
+}
+
+#[test]
+fn an_older_ref_acts_on_its_own_row_or_not_at_all() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
+    let clicked = || fake.calls_of("click").iter().map(|c| c.args.last().unwrap().clone()).collect::<Vec<_>>();
+    fake.list("Ann Bob Cat Dan Eve Fay");
+    step(json!(["snapshot", "--app", "Finder"]));
+    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    // the list used its rows' elements again, one down: agent-desktop would press the new row's
+    fake.list("NEW Ann Bob Cat Dan Eve Fay");
+    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    step(json!(["click", "@l1:e1"]));
+    assert_eq!(clicked().len(), 1);
+    assert!(clicked()[0].ends_with(":e2"), "Ann's Delete is the second now: {:?}", clicked());
+
+    fake.list("NEW Bob Cat Dan Eve Fay");
+    step(json!(["press", "delete", "--app", "Finder"]));
+    let r = step(json!(["click", "@l1:e1"]));
+    assert_eq!((&r["ok"], &r["error"]["code"]), (&json!(false), &json!("STALE_REF")));
+    assert_eq!(r["error"]["disposition"]["delivery"], "not_delivered");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.contains("nothing was done") && text.contains("row NEW\n e1 button Delete\nrow Bob"), "{text}");
+    let r = step(json!(["click", "@gone:e1"]));
+    assert_eq!(r["error"]["code"], "STALE_REF", "a look nobody here took");
+    assert_eq!(clicked().len(), 1, "and neither was sent");
 }
 
 #[test]
