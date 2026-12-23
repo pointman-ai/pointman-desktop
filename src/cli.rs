@@ -156,6 +156,16 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// Its start and its end: what was typed last is at the end.
+pub fn clip_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let start: String = s.chars().take(max / 2).collect();
+    format!("{start}…{}", s.chars().skip(n - max / 2).collect::<String>())
+}
+
 fn clip_end(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {

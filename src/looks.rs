@@ -1,18 +1,25 @@
 //! What each agent last saw, so an action's answer can say what it changed instead of the whole window again.
 //!
 //! A ref works for as long as its element is there, not only until the next snapshot: so what didn't change needn't
-//! be answered again, and its older refs are still good.
+//! be answered again. But an app may use an element again for another row, and agent-desktop doesn't check its name:
+//! so an older ref is sent as the newest look's ref for the same line, and not at all when no one line is it.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
+use crate::cli::clip_middle;
 use crate::outline::{self, Line};
 
 /// How many looks are kept: agent-desktop itself keeps a session's newest 128 snapshots.
 const KEPT: usize = 128;
 /// How many lines that are gone an answer has.
 const GONE: usize = 10;
+/// The commands that change nothing: after any other, what was seen before may not be so.
+const READS: [&str; 10] =
+    ["snapshot", "find", "get", "is", "wait", "screenshot", "status", "version", "permissions", "skills"];
+/// The elements whose value is what someone put in them, not which element it is.
+const INPUTS: [&str; 4] = ["textfield", "combobox", "slider", "incrementor"];
 /// The commands that change something, so are followed by a look.
 const ACTS: [&str; 24] = [
     "click",
@@ -41,7 +48,7 @@ const ACTS: [&str; 24] = [
     "batch",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub agent: String,
     pub snapshot: String,
@@ -50,6 +57,21 @@ pub struct Look {
     /// How it looked (`-i`, `--root`…), without which window: the next look is the same.
     pub how: Vec<String>,
     pub lines: Vec<Line>,
+    /// Whether its agent was answered it, not only taken to check a ref.
+    pub shown: bool,
+    /// Something was done in its app since.
+    old: bool,
+}
+
+/// Where a ref from an earlier look is now.
+#[derive(Debug, PartialEq)]
+pub enum Now {
+    /// This one: the same ref, or the newest look's for the same line.
+    Ref(String),
+    /// Its window has to be looked at again to know.
+    Look(Box<Look>),
+    /// No one line of the window is it: which line it was, when that's known.
+    Gone(Option<String>),
 }
 
 #[derive(Default)]
@@ -58,7 +80,7 @@ pub struct Looks(VecDeque<Look>);
 impl Looks {
     /// Keeps the snapshot in `data`, if there is one, as what `agent` saw with `args`. A `find`'s refs have a
     /// snapshot too, but only its app is known.
-    pub fn keep(&mut self, agent: &str, args: &[String], data: &Value) {
+    pub fn keep(&mut self, agent: &str, args: &[String], data: &Value, shown: bool) {
         let Some(snapshot) = data["snapshot_id"].as_str() else { return };
         self.0.push_back(Look {
             agent: agent.into(),
@@ -67,9 +89,54 @@ impl Looks {
             window: data["window"]["id"].as_str().or(flag(args, "--window-id")).unwrap_or_default().into(),
             how: how(args),
             lines: outline::lines(data),
+            shown,
+            old: false,
         });
         if self.0.len() > KEPT {
             self.0.pop_front();
+        }
+    }
+
+    /// `args` are about to be run: unless they only read, what was seen of that app may not be so any more. Of every
+    /// app, when they don't say which.
+    pub fn acting(&mut self, agent: &str, args: &[String]) {
+        if args.first().is_some_and(|c| READS.contains(&c.as_str()) || c.starts_with("list-")) {
+            return;
+        }
+        let app = match self.of(agent, args) {
+            Some(look) => look.app,
+            None => flag(args, "--app").unwrap_or_default().to_string(),
+        };
+        for l in &mut self.0 {
+            l.old |= app.is_empty() || l.app.is_empty() || l.app.eq_ignore_ascii_case(&app);
+        }
+    }
+
+    /// Where the element of `at` (`@s1:e2`) is now, by the newest look at its window.
+    pub fn now(&self, at: &str) -> Now {
+        let Some((snapshot, e)) = at.trim_start_matches('@').split_once(':') else { return Now::Gone(None) };
+        let from = |l: &&Look| l.snapshot == snapshot;
+        let line = |l: &Look| l.lines.iter().position(|l| l.at.as_deref() == Some(e));
+        // looks at parts of a window (`--root`) share its snapshot, each with refs of its own
+        let of = self.0.iter().rev().filter(from).find(|l| line(l).is_some());
+        let Some(look) = of.or_else(|| self.0.iter().rev().find(from)) else { return Now::Gone(None) };
+        // a `find` has no lines: only its own refs, good until something is done
+        let same = |l: &&Look| l.window == look.window && l.app == look.app && !l.lines.is_empty();
+        let newest = self.0.iter().rev().find(same).filter(|_| !look.lines.is_empty()).unwrap_or(look);
+        if !newest.old && newest.snapshot == look.snapshot {
+            return Now::Ref(at.to_string());
+        }
+        let Some(i) = line(look) else { return Now::Gone(None) };
+        let was = Now::Gone(Some(look.lines[i].words(clip_middle)));
+        if look.is_part() {
+            return was;
+        }
+        if newest.old || newest.how != look.how {
+            return Now::Look(Box::new(look.clone()));
+        }
+        match same_line(&look.lines, &newest.lines, i).and_then(|j| newest.lines[j].at.as_ref()) {
+            Some(e) => Now::Ref(format!("@{}:{e}", newest.snapshot)),
+            None => was,
         }
     }
 
@@ -84,7 +151,7 @@ impl Looks {
 
     /// What `agent` last saw of `window`, looking the same way.
     pub fn before(&self, agent: &str, window: &str, how: &[String]) -> Option<Vec<Line>> {
-        let same = |l: &&Look| l.agent == agent && l.window == window && l.how == how && !l.lines.is_empty();
+        let same = |l: &&Look| l.agent == agent && l.window == window && l.how == how && l.shown && !l.lines.is_empty();
         self.0.iter().rev().find(same).map(|l| l.lines.clone())
     }
 }
@@ -110,6 +177,52 @@ impl Look {
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+/// The refs in a command's words, as they're written: a word of its own, a flag's (`--root=@s1:e2`), or in a batch's
+/// JSON. Not in the text to type.
+pub fn refs(args: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in args {
+        let parts: Vec<&str> = if args[0] == "batch" { a.split('"').collect() } else { vec![own(a).1] };
+        for r in parts.into_iter().filter(|p| is_ref(p)) {
+            if !out.iter().any(|o| o == r) {
+                out.push(r.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `args` with each ref in `to` in place of its older one.
+pub fn with_refs(args: &[String], to: &HashMap<String, String>) -> Vec<String> {
+    let new = |r: &str| to.get(r).cloned().unwrap_or_else(|| r.to_string());
+    let one = |a: &String| {
+        if args[0] == "batch" {
+            return a.split('"').map(new).collect::<Vec<_>>().join("\"");
+        }
+        let (flag, r) = own(a);
+        format!("{flag}{}", new(r))
+    };
+    args.iter().map(one).collect()
+}
+
+/// A word as its flag, with the `=`, and what may be a ref.
+fn own(a: &str) -> (&str, &str) {
+    match a.find('=').filter(|_| a.starts_with("--")) {
+        Some(i) => a.split_at(i + 1),
+        None => ("", a),
+    }
+}
+
+fn is_ref(s: &str) -> bool {
+    let parts = s.strip_prefix('@').and_then(|r| r.split_once(":e"));
+    parts.is_some_and(|(id, n)| {
+        !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 /// Of a snapshot's args, those that say how it looks.
@@ -154,9 +267,12 @@ pub struct Diff {
     unclear: bool,
 }
 
+type Place = (usize, Option<usize>);
+type Known<'a> = HashMap<(usize, &'a str, &'a str, &'a str), usize>;
+
 /// Each line's place, the same number for the same words under the same parents, and its parent's index.
-fn places<'a>(lines: &'a [Line], known: &mut HashMap<(usize, &'a str), usize>) -> Vec<(usize, Option<usize>)> {
-    let mut out: Vec<(usize, Option<usize>)> = Vec::with_capacity(lines.len());
+fn places<'a>(lines: &'a [Line], known: &mut Known<'a>) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::with_capacity(lines.len());
     let mut open: Vec<usize> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         while open.last().is_some_and(|p| lines[*p].depth >= l.depth) {
@@ -164,7 +280,8 @@ fn places<'a>(lines: &'a [Line], known: &mut HashMap<(usize, &'a str), usize>) -
         }
         let parent = open.last().copied();
         let next = known.len() + 1; // 0 is the window
-        let place = *known.entry((parent.map_or(0, |p| out[p].0), &l.words)).or_insert(next);
+        let key = (parent.map_or(0, |p| out[p].0), l.role.as_str(), l.name.as_str(), l.value.as_str());
+        let place = *known.entry(key).or_insert(next);
         out.push((place, parent));
         open.push(i);
     }
@@ -212,7 +329,7 @@ pub fn changed(old: &[Line], new: &[Line]) -> Option<Diff> {
     if gone.is_empty() && fresh.is_empty() {
         return None;
     }
-    let twins = |all: &[(usize, Option<usize>)], which: &[usize]| {
+    let twins = |all: &[Place], which: &[usize]| {
         let mut count = vec![0u32; known.len() + 1];
         all.iter().for_each(|p| count[p.0] += 1);
         which.iter().any(|i| count[all[*i].0] > 1)
@@ -223,13 +340,80 @@ pub fn changed(old: &[Line], new: &[Line]) -> Option<Diff> {
     Some(Diff { gone, fresh, unclear })
 }
 
-/// The lines at `which`, each after `mark`. One whose words are elsewhere in the window too comes under what it's in
-/// (unmarked when that didn't change), so it's never taken for the other.
-fn show(lines: &[Line], which: &[usize], mark: char, refs: bool) -> Vec<String> {
-    let places = places(lines, &mut HashMap::new());
+/// The line of `new` that is `old[i]`: the only one with its name in its place, or one of several alike in a part of
+/// the window that didn't change. None when there's no such line, or it can't be told which one it is.
+pub fn same_line(old: &[Line], new: &[Line], i: usize) -> Option<usize> {
+    // as if nothing was typed, ticked or selected: that doesn't make it another element
+    let plain = |lines: &[Line]| -> Vec<Line> {
+        let mut lines = lines.to_vec();
+        for l in &mut lines {
+            l.state.clear();
+            if INPUTS.contains(&l.role.as_str()) {
+                l.value.clear();
+            }
+        }
+        lines
+    };
+    let (a, b) = (plain(old), plain(new));
+    let mut known = HashMap::new();
+    let (was, is) = (places(&a, &mut known), places(&b, &mut known));
+    let up = |all: &[Place], i: usize| -> Vec<usize> {
+        std::iter::successors(Some(i), |k| all[*k].1).collect() // itself, then what it's in
+    };
+    let parent = |all: &[Place], k: usize| all[k].1.map_or(0, |p| all[p].0);
+
+    // something moved beside it, or beside what it's in: a label may be beside another button now
+    if let Some(diff) = changed(&a, &b) {
+        let went: HashSet<usize> = diff.gone.iter().map(|k| was[*k].0).collect();
+        let moved: HashSet<usize> =
+            diff.fresh.iter().filter(|j| went.contains(&is[**j].0)).map(|j| parent(&is, *j)).collect();
+        if up(&was, i).iter().any(|k| moved.contains(&parent(&was, *k))) {
+            return None;
+        }
+    }
+    let only = |all: &[Place], place: usize| {
+        let mut at = (0..all.len()).filter(|k| all[*k].0 == place);
+        at.next().filter(|_| at.next().is_none())
+    };
+    // the nearest of what it's in, itself first, that there's one of in both
+    let found = up(&was, i).into_iter().find_map(|k| only(&was, was[k].0).and(only(&is, was[k].0)).map(|j| (k, j)));
+    if let Some((k, j)) = found {
+        // what's before it, in a list without rows, is whose it is
+        for (k, j) in up(&was, k).into_iter().zip(up(&is, j)) {
+            let label = |lines: &[Line], all: &[Place], k: usize| {
+                (0..k).rev().find(|p| all[*p].1 == all[k].1 && lines[*p].role != lines[k].role).map(|p| all[p].0)
+            };
+            let (p, q) = (label(&a, &was, k), label(&b, &is, j));
+            let there = |all: &[Place], p: Option<usize>| p.is_none_or(|p| all.iter().any(|l| l.0 == p));
+            if p != q && (there(&is, p) || there(&was, q)) {
+                return None;
+            }
+        }
+        if k == i {
+            return Some(j);
+        }
+    }
+    // one of several alike: the same one as long as everything in there with it is
+    let mut known = HashMap::new();
+    let (was, is) = (places(old, &mut known), places(new, &mut known));
+    let inside = |lines: &[Line], k: usize| {
+        k + 1..(k + 1..lines.len()).find(|n| lines[*n].depth <= lines[k].depth).unwrap_or(lines.len())
+    };
+    let (x, y) = found.map_or((0..old.len(), 0..new.len()), |(k, j)| (inside(old, k), inside(new, j)));
+    let same = x.len() == y.len() && x.clone().zip(y.clone()).all(|(k, j)| was[k].0 == is[j].0);
+    same.then(|| y.start + (i - x.start))
+}
+
+/// The lines at `which`, each after `mark`. One whose words are elsewhere too, now or in the `other` look, comes under
+/// what it's in (unmarked when that didn't change), so it's never taken for that one.
+fn show(lines: &[Line], other: &[Line], which: &[usize], mark: char, refs: bool) -> Vec<String> {
+    let mut known = HashMap::new();
+    let (places, others) = (places(lines, &mut known), places(other, &mut known));
+    let alike = |a: &Line, b: &Line| (&a.role, &a.name, &a.value) == (&b.role, &b.name, &b.value);
     let mut shown: BTreeSet<usize> = which.iter().copied().collect();
     for i in which {
-        if lines.iter().filter(|l| l.words == lines[*i].words).count() > 1 {
+        let here = lines.iter().filter(|l| alike(l, &lines[*i])).count() > 1;
+        if here || other.iter().zip(&others).any(|(l, p)| p.0 != places[*i].0 && alike(l, &lines[*i])) {
             shown.extend(std::iter::successors(places[*i].1, |p| places[*p].1));
         }
     }
@@ -239,7 +423,8 @@ fn show(lines: &[Line], which: &[usize], mark: char, refs: bool) -> Vec<String> 
             let depth = std::iter::successors(places[*i].1, |p| places[*p].1).filter(|p| shown.contains(p)).count();
             let at = lines[*i].at.clone().filter(|_| refs);
             let mark = if which.binary_search(i).is_ok() { mark } else { ' ' };
-            format!("{mark} {}", Line { depth, at, ..lines[*i].clone() }.show(usize::MAX))
+            let line = Line { depth, at, ..lines[*i].clone() };
+            format!("{mark} {}", line.with(&line.words(clip_middle)))
         })
         .collect()
 }
@@ -258,14 +443,14 @@ pub fn after(before: Option<&[Line]>, data: &Value, max: usize) -> String {
         return whole();
     }
     let mut s = format!("Changed (older refs still work for the rest). {head}");
-    let gone = show(old, &diff.gone, '-', false);
+    let gone = show(old, &lines, &diff.gone, '-', false);
     for l in gone.iter().take(GONE) {
         s.push_str(&format!("\n{l}"));
     }
     if gone.len() > GONE {
         s.push_str(&format!("\n- … {} more lines", gone.len() - GONE));
     }
-    let fresh = show(&lines, &diff.fresh, '+', true);
+    let fresh = show(&lines, old, &diff.fresh, '+', true);
     let mut left = max;
     for (i, l) in fresh.iter().enumerate() {
         let size = l.chars().count() + 1;
@@ -405,6 +590,167 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_button_that_moved_comes_with_its_rows() {
+        let with = |who: &str| -> Vec<Value> {
+            let one = |n: &&str| json!({"role": "row", "name": n, "children": if *n == who { rows(&["x"])[0]["children"].clone() } else { json!([]) }});
+            NAMES.iter().map(one).collect()
+        };
+        assert_eq!(turned(with("Ann"), with("Dan")), "  row Ann\n-  button Delete\n  e4 row Dan\n+  e5 button Delete");
+    }
+
+    #[test]
+    fn text_is_compared_in_full() {
+        let note = |end: &str| vec![json!({"role": "textfield", "name": "Note", "value": "a".repeat(100) + end})];
+        let a = "a".repeat(40);
+        assert_eq!(
+            turned(note(""), note(" typed")),
+            format!("- textfield Note = {a}…{a}\n+ e1 textfield Note = {a}…{} typed", "a".repeat(34))
+        );
+    }
+
+    /// A window's lines: `all` with refs, in snapshot `id`.
+    fn seen(mut all: Vec<Value>, id: &str) -> Vec<Line> {
+        number(&mut all, id, &mut 0);
+        outline::lines(&json!({"snapshot_id": id, "tree": {"role": "window", "children": all}}))
+    }
+
+    /// The new ref of `old`'s ref `e`.
+    fn moved_to(old: Vec<Value>, new: Vec<Value>, e: &str) -> Option<String> {
+        let (old, new) = (seen(old, "s1"), seen(new, "s2"));
+        let i = old.iter().position(|l| l.at.as_deref() == Some(e)).unwrap();
+        same_line(&old, &new, i).map(|j| new[j].at.clone().unwrap())
+    }
+
+    #[test]
+    fn an_older_ref_is_its_lines_newest_or_none() {
+        let more = ["NEW", "Ann", "Bob", "Cat", "Dan", "Eve", "Fay"];
+        assert_eq!(moved_to(rows(&NAMES), rows(&more), "e2").as_deref(), Some("e4"), "Ann's Delete");
+        assert_eq!(moved_to(rows(&NAMES), rows(&NAMES[1..]), "e2"), None, "Ann is gone");
+        assert_eq!(moved_to(flat(&NAMES), flat(&more), "e1"), None, "no rows to tell by");
+        assert_eq!(moved_to(flat(&NAMES), flat(&NAMES), "e3").as_deref(), Some("e3"), "nothing changed");
+        assert_eq!(moved_to(rows(&["Ann", "Ann"]), rows(&["Ann", "Ann"]), "e4").as_deref(), Some("e4"));
+        assert_eq!(moved_to(rows(&["Ann", "Ann"]), rows(&["NEW", "Ann", "Ann"]), "e4"), None, "which Ann?");
+
+        let text = |n: &str| json!({"role": "statictext", "name": n});
+        let button = |n: &str| json!({"role": "button", "name": n});
+        let field = |v: &str| json!({"role": "textfield", "name": "Note", "value": v});
+        let form = |v: &str, count: &str| vec![field(v), text(count), button("Add")];
+        assert_eq!(moved_to(form("", "0"), form("hi", "1"), "e1").as_deref(), Some("e1"), "typing keeps the field");
+        assert_eq!(moved_to(form("", "0"), form("hi", "1"), "e2").as_deref(), Some("e2"), "beside a count");
+        // a lone button in a flat list, whose it is said by the name before it
+        let ann = || vec![text("Ann"), button("Delete"), text("Bob"), text("Cat")];
+        for other in [
+            vec![text("Ann"), text("Bob"), text("Cat"), button("Delete")],
+            vec![text("Ann"), text("NEW"), button("Delete"), text("Bob"), text("Cat")],
+            vec![text("Bob"), button("Delete"), text("Cat")],
+        ] {
+            assert_eq!(moved_to(ann(), other, "e1"), None);
+        }
+        // names that are buttons themselves
+        let list = |names: [&str; 4]| names.map(button).to_vec();
+        assert_eq!(moved_to(list(["Ann", "Delete", "Bob", "Cat"]), list(["Ann", "Bob", "Cat", "Delete"]), "e2"), None);
+    }
+
+    #[test]
+    fn an_older_ref_never_becomes_another_rows() {
+        // xorshift: the same windows every run
+        let mut x = 88172645463325252u64;
+        let mut upto = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        const ALL: [&str; 9] = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay", "Gus", "Hal", "Ida"];
+        let mut sent = 0;
+        for round in 0..2_000 {
+            let flat = round % 2 == 0;
+            // some of the names in some order, each with Edit and Delete, or not
+            let mut some = || {
+                let mut left = ALL.to_vec();
+                let mut out = Vec::new();
+                for _ in 0..1 + upto(5) {
+                    let at = if upto(3) == 0 { upto(left.len()) } else { 0 };
+                    out.push((left.remove(at), upto(4) > 0, upto(4) > 0));
+                }
+                out
+            };
+            let build = |rows: &[(&'static str, bool, bool)]| {
+                let (mut all, mut whose) = (Vec::new(), Vec::new());
+                for (name, edit, delete) in rows {
+                    let has = [("Edit", *edit), ("Delete", *delete)].into_iter().filter(|b| b.1);
+                    let buttons: Vec<Value> = has.map(|b| json!({"role": "button", "name": b.0})).collect();
+                    if !flat {
+                        whose.push((*name, "row".to_string()));
+                    }
+                    whose.extend(buttons.iter().map(|b| (*name, b["name"].to_string())));
+                    if flat {
+                        all.push(json!({"role": "statictext", "name": name}));
+                        all.extend(buttons);
+                    } else {
+                        all.push(json!({"role": "row", "name": name, "children": buttons}));
+                    }
+                }
+                (all, whose)
+            };
+            let (a, b) = (some(), some());
+            let ((old, was), (new, is)) = (build(&a), build(&b));
+            for (k, who) in was.iter().enumerate() {
+                let Some(e) = moved_to(old.clone(), new.clone(), &format!("e{}", k + 1)) else { continue };
+                let now = &is[e[1..].parse::<usize>().unwrap() - 1];
+                // a name nobody had before, where one that's gone was, may be the same one renamed
+                let renamed = flat && !a.iter().any(|r| r.0 == now.0) && !b.iter().any(|r| r.0 == who.0);
+                assert!(now == who || (renamed && now.1 == who.1), "{who:?} became {now:?}: {a:?} to {b:?}");
+                sent += 1;
+            }
+        }
+        assert!(sent > 500, "and it does find them: {sent}");
+    }
+
+    #[test]
+    fn a_ref_is_checked_by_the_newest_look() {
+        let look = |looks: &mut Looks, id: &str, names: &[&str], how: &[&str]| {
+            let mut all = rows(names);
+            number(&mut all, id, &mut 0);
+            let d = json!({"app": "Probe", "snapshot_id": id, "window": {"id": "w-1"}, "tree": {"role": "window", "children": all}});
+            looks.keep("a", &args(how), &d, true);
+        };
+        let mut looks = Looks::default();
+        assert_eq!(looks.now("@s1:e2"), Now::Gone(None), "never seen");
+        look(&mut looks, "s1", &NAMES, &[]);
+        assert_eq!(looks.now("@s1:e2"), Now::Ref("@s1:e2".into()));
+        looks.acting("a", &args(&["get", "@s1:e2"]));
+        assert_eq!(looks.now("@s1:e2"), Now::Ref("@s1:e2".into()), "reading changes nothing");
+        looks.acting("a", &args(&["click", "@s1:e2"]));
+        assert!(matches!(looks.now("@s1:e2"), Now::Look(_)), "something was done since");
+        look(&mut looks, "s2", &["NEW", "Ann"], &[]);
+        assert_eq!(looks.now("@s1:e2"), Now::Ref("@s2:e4".into()));
+        assert_eq!(looks.now("@s1:e4"), Now::Gone(Some("button Delete".into())), "Bob's");
+        look(&mut looks, "s3", &["Ann"], &["-i"]);
+        assert!(matches!(looks.now("@s1:e2"), Now::Look(_)), "a look of another kind can't be compared");
+
+        for id in ["f1", "f2"] {
+            looks.keep("a", &args(&["find", "--app", "Probe"]), &json!({"snapshot_id": id, "matches": []}), true);
+        }
+        assert_eq!(looks.now("@f1:e1"), Now::Ref("@f1:e1".into()));
+        looks.acting("a", &args(&["press", "return", "--app", "probe"]));
+        assert_eq!(looks.now("@f1:e1"), Now::Gone(None));
+    }
+
+    #[test]
+    fn refs_are_found_and_replaced_where_theyre_refs() {
+        let to = HashMap::from([("@s1:e2".to_string(), "@s2:e4".to_string())]);
+        let turn = |a: &[&str]| (refs(&args(a)).len(), with_refs(&args(a), &to).join(" "));
+        assert_eq!(turn(&["click", "@s1:e2"]), (1, "click @s2:e4".into()));
+        assert_eq!(turn(&["snapshot", "--root=@s1:e2"]), (1, "snapshot --root=@s2:e4".into()));
+        assert_eq!(turn(&["type", "@s1:e2", "see @s1:e2"]), (1, "type @s2:e4 see @s1:e2".into()));
+        assert_eq!(
+            turn(&["batch", r#"[{"ref_id":"@s1:e2"},{"ref_id": "@s1:e20"}]"#]),
+            (2, r#"batch [{"ref_id":"@s2:e4"},{"ref_id": "@s1:e20"}]"#.into())
+        );
+    }
+
+    #[test]
     fn a_long_change_is_cut_and_says_so() {
         let old = outline::lines(&data("s1", 0));
         let mut new = data("s2", 0);
@@ -431,7 +777,7 @@ mod tests {
     #[test]
     fn an_action_finds_the_window_its_ref_came_from() {
         let mut looks = Looks::default();
-        looks.keep("a", &args(&["snapshot", "--app", "Probe", "-i"]), &data("s1", 0));
+        looks.keep("a", &args(&["snapshot", "--app", "Probe", "-i"]), &data("s1", 0), true);
         let look = looks.of("a", &args(&["click", "@s1:e2"])).unwrap();
         assert_eq!(look.again(), ["snapshot", "--compact", "--window-id", "w-1", "--interactive-only"]);
         let before = |agent: &str, window: &str| looks.before(agent, window, &look.how).is_some();
@@ -442,11 +788,11 @@ mod tests {
         assert!(looks.of("a", &args(&["click", "@s9:e2"])).is_none());
 
         let found = json!({"snapshot_id": "s2", "matches": []});
-        looks.keep("a", &args(&["find", "--app", "Probe", "--name", "Row 1"]), &found);
+        looks.keep("a", &args(&["find", "--app", "Probe", "--name", "Row 1"]), &found, true);
         let look = looks.of("a", &args(&["click", "@s2:e1"])).unwrap();
         assert_eq!(look.again(), ["snapshot", "--compact", "--app", "Probe"]);
 
-        looks.keep("a", &args(&["snapshot", "--root", "@s1:e2"]), &data("s1", 0));
+        looks.keep("a", &args(&["snapshot", "--root", "@s1:e2"]), &data("s1", 0), true);
         let part = looks.of("a", &args(&["click", "@s1:e2"])).unwrap();
         assert!(part.is_part());
         assert_eq!(part.again(), ["snapshot", "--compact", "--root", "@s1:e2"]);
