@@ -85,7 +85,7 @@ should be true at the end; click yourself when you need to see each step.
 - **`needs_approval`:** nothing was done. Show your person the exact action, its `app`, what's `selected` and its
   `fields` (a message's text, who it's to), and ask. Only after their yes, call again
   with `resume`. A yes covers that one action. Without one, leave it.
-  When it has `again`, put those words first in your question: it was done before, and a second yes may buy or send twice.
+  When it has `again`, put those words first in your question: it was done before, or may have been, and a second yes may buy or send twice.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
 - **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
 - **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't

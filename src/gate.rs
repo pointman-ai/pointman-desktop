@@ -535,32 +535,46 @@ pub struct Pending {
     pub again: Option<String>,
 }
 
-/// An action that was done, and the window just before it.
+/// An action that was done, or may have been, and the window just before it.
 #[derive(Debug, Clone)]
 pub struct Done {
     pub action: Action,
     pub target: Target,
     pub was: Vec<Line>,
+    /// False when agent-desktop couldn't say whether the app got it.
+    pub sure: bool,
+}
+
+/// How often it was done, to follow a name: "was already pressed once", "may already have been pressed".
+fn already(did: &str, done: &[&Done]) -> String {
+    let sure = done.iter().filter(|d| d.sure).count();
+    let times = |n: usize| if n == 1 { "once".into() } else { format!("{n} times") };
+    match (sure, done.len() - sure) {
+        (0, 1) => format!("may already have been {did}"),
+        (0, n) => format!("may already have been {did}, up to {n} times"),
+        (n, 0) => format!("was already {did} {}", times(n)),
+        (n, more) => format!("was already {did} {}, and maybe {more} more", times(n)),
+    }
 }
 
 /// What to say when `a` on `t` was done before; `now` is the window as it is.
 fn again(a: &Action, t: &Target, done: &[Done], now: &[Line]) -> Option<String> {
     let (did, again) = if a.verb == "click" { ("pressed", "Press again?") } else { ("done", "Do it again?") };
-    let times = |n: usize| if n == 1 { "once".into() } else { format!("{n} times") };
     let alike = |d: &&Done| {
         (&d.action.verb, &d.action.text, &d.target.role, &d.target.name) == (&a.verb, &a.text, &t.role, &t.name)
     };
     let alike: Vec<&Done> = done.iter().filter(alike).collect();
     let beside = |d: &Target| (d.page && t.page) || d.near == t.near;
-    let same: Vec<&&Done> = alike.iter().filter(|d| d.target.within == t.within && beside(&d.target)).collect();
+    let same = |d: &&Done| d.target.within == t.within && beside(&d.target);
+    let same: Vec<&Done> = alike.iter().copied().filter(same).collect();
     if let Some(last) = same.last() {
         let since = if last.was == now { "shows no change" } else { "has changed since" };
-        return Some(format!("Already {did} {}; the window {since}. {again}", times(same.len())));
+        return Some(format!("This {}; the window {since}. {again}", already(did, &same)));
     }
     // a press can change the words beside its own button, so this may be the same one
     (!alike.is_empty()).then(|| {
-        let (role, name, times) = (&t.role, shortened(&t.name), times(alike.len()));
-        format!("A {role} called {name:?} was already {did} {times}, when the words beside it were different. It may be the same one. {again}")
+        let (role, name, already) = (&t.role, shortened(&t.name), already(did, &alike));
+        format!("A {role} called {name:?} {already}, when the words beside it were different. It may be the same one. {again}")
     })
 }
 
@@ -1121,12 +1135,21 @@ mod tests {
         let line = |s: &str| {
             crate::outline::lines(&json!({"tree": {"role": "window", "children": [{"role": "statictext", "name": s}]}}))
         };
-        let done = |verb: &str, t: &Target| Done { action: act(verb, None), target: t.clone(), was: line("before") };
+        let done = |verb: &str, t: &Target| Done {
+            action: act(verb, None),
+            target: t.clone(),
+            was: line("before"),
+            sure: true,
+        };
         let said = |done: &[Done], now: &str| {
             Pending::new(act("click", None), send.clone(), String::new(), &all).after(done, &line(now)).again
         };
         assert_eq!(said(&[done("click", &el("button", "Buy")), done("focus", &send)], "before"), None);
         assert!(said(&[done("click", &send)], "before").unwrap().contains("once; the window shows no change"));
         assert!(said(&[done("click", &send)], "after").unwrap().contains("once; the window has changed since"));
+        let maybe = || Done { sure: false, ..done("click", &send) };
+        let maybes = said(&[maybe()], "before").unwrap();
+        assert_eq!(maybes, "This may already have been pressed; the window shows no change. Press again?");
+        assert!(said(&[done("click", &send), maybe()], "before").unwrap().contains("pressed once, and maybe 1 more;"));
     }
 }
