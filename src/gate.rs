@@ -3,7 +3,7 @@
 //! The model that picks the actions reads whatever is on screen, so nothing it says counts here: not a reason, not a
 //! claim that the person agreed. What isn't known to be harmless stops for a yes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -70,6 +70,8 @@ pub struct Target {
     /// The words beside it, all of them: its row's, or those of the closest holder that has some. Which of six Deletes
     /// it is.
     pub near: Arc<[String]>,
+    /// `near` is a page's or the whole window's: it doesn't say which one this is, and changes by itself.
+    pub page: bool,
     /// It's in a row that nothing read here tells from another row.
     pub unknown: bool,
     /// It's surely a dialog's own Cancel: it closes the question and does nothing.
@@ -81,6 +83,8 @@ pub struct Target {
     pub around: u64,
 }
 
+/// More words than this around an element are a page, not its row.
+const ROW: usize = 12;
 /// How many of the words beside it, and of the window's fields, the person is shown, and how much of each.
 const SHOWN: usize = 12;
 const SHOWN_CHARS: usize = 300;
@@ -114,8 +118,19 @@ impl Target {
 
     /// The same element as far as a person could tell, in two looks at one window.
     pub fn same(&self, o: &Target) -> bool {
-        (&self.role, &self.name, &self.within, &self.near) == (&o.role, &o.name, &o.within, &o.near)
+        let near = |t: &Target| t.near.iter().map(|w| sizeless(w)).collect::<Vec<_>>();
+        (&self.role, &self.name, &self.within, self.page) == (&o.role, &o.name, &o.within, o.page)
+            && (self.page || near(self) == near(o))
     }
+}
+
+/// `s` without how big anything is: Finder's "3 items, 10,71 GB available" changes by the second.
+fn sizeless(s: &str) -> String {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let unit = |w: &str| ["bytes", "KB", "MB", "GB", "TB"].contains(&w.trim_matches(|c: char| !c.is_alphabetic()));
+    let number = |w: &str| w.contains(|c: char| c.is_ascii_digit()) && !w.contains(char::is_alphabetic);
+    let size = |i: usize| number(words[i]) && words.get(i + 1).is_some_and(|w| unit(w));
+    (0..words.len()).map(|i| if size(i) { "#" } else { words[i] }).collect::<Vec<_>>().join(" ")
 }
 
 fn text(v: &Value) -> String {
@@ -186,10 +201,16 @@ fn print_of(v: &Value) -> u64 {
         if MOVING.contains(&role) {
             return;
         }
-        (role, text(&v["name"]), v["value"].to_string()).hash(h);
-        (has_state(v, "checked"), has_state(v, "selected")).hash(h);
+        let (name, value) = (text(&v["name"]), v["value"].as_str().map_or_else(|| text(&v["value"]), String::from));
+        let (checked, selected) = (has_state(v, "checked"), has_state(v, "selected"));
+        // an empty holder says nothing, and apps add and drop them
+        if !v["ref_id"].is_null() || checked || selected || !(name.is_empty() && value.is_empty()) {
+            // a field's text is compared as it is
+            let as_is = FIELDS.contains(&role);
+            let value = if as_is { value } else { sizeless(&value) };
+            (role, sizeless(&name), value, checked, selected).hash(h);
+        }
         children(v).for_each(|c| feed(c, h));
-        "end".hash(h);
     }
     let mut h = DefaultHasher::new();
     feed(v, &mut h);
@@ -246,6 +267,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
     #[derive(Clone)]
     struct Around {
         near: Arc<[String]>,
+        page: bool,
         /// In a row, whose words it keeps: a cell's own ("Admin") don't say whose row it is.
         row: bool,
         unknown: bool,
@@ -274,10 +296,12 @@ pub fn targets(data: &Value) -> Vec<Target> {
             }
             around.near = own.clone().into();
             around.row = true;
+            around.page = false;
             around.print = print_of(v);
         }
         if let Some(r) = v["ref_id"].as_str() {
             let key = (role.to_string(), name.clone());
+            let mut page = around.page;
             let (mut near, mut print, mut chosen) = (around.near.clone(), around.print, Arc::new([]) as Arc<[String]>);
             if !around.row {
                 chosen = whole.selected.clone();
@@ -289,6 +313,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     let mut own = Vec::new();
                     part.iter().for_each(|p| _ = words(p, true, &mut own));
                     if !own.is_empty() {
+                        page = false;
                         near = own.into();
                     }
                 }
@@ -307,6 +332,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     .collect(),
                 within: within.clone(),
                 near,
+                page,
                 unknown: around.unknown,
                 own_cancel: role == "button" && name.eq_ignore_ascii_case("cancel") && dialogs_own(path),
                 selected: chosen,
@@ -320,6 +346,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 if !says {
                     own.extend(around.near.iter().cloned());
                 }
+                around.page = role == "window" || own.len() > ROW;
                 around.near = own.into();
             }
         }
@@ -342,7 +369,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
     count(tree, &mut counts);
     selected(tree, &mut chosen);
     let whole = Whole { counts, selected: chosen.into(), print: print_of(tree) };
-    let around = Around { near: Arc::new([]), row: false, unknown: false, print: 0 };
+    let around = Around { near: Arc::new([]), page: false, row: false, unknown: false, print: 0 };
     walk(tree, &whole, &mut Vec::new(), &mut Vec::new(), &around, &mut out);
     out
 }
@@ -540,7 +567,8 @@ impl Pending {
             }
             few
         };
-        let beside = self.target.near.iter().map(|w| json!(shortened(w))).collect();
+        let mut told = HashSet::new();
+        let beside = self.target.near.iter().filter(|w| told.insert(*w)).map(|w| json!(shortened(w))).collect();
         let selected = self.target.selected.iter().map(|w| json!(shortened(w))).collect();
         let filled = self.fields.iter().filter(|f| !f.value.is_empty());
         let value = |f: &Field| if f.secret { "(hidden)".into() } else { shortened(&f.value) };
@@ -577,6 +605,7 @@ mod tests {
             states: vec![],
             within: vec![],
             near: Arc::new([]),
+            page: false,
             unknown: false,
             own_cancel: false,
             selected: Arc::new([]),
@@ -951,6 +980,50 @@ mod tests {
         let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
         assert_eq!(p.json()["selected"], json!(["Ann"]));
         assert!(p.still(&list("Ann")).is_ok() && p.still(&list("Dan")).is_err());
+        // with a Delete in a row too, the toolbar's part of the window doesn't hold the selection
+        let two = |chosen: &str| {
+            let button = |n: u8| json!({"role": "button", "name": "Delete", "ref_id": format!("@s1:e{n}")});
+            let on = if chosen == "Ann" { json!(["selected"]) } else { json!([]) };
+            let row =
+                json!({"role": "row", "states": on, "children": [{"role": "statictext", "name": "Ann"}, button(2)]});
+            let title = json!({"role": "statictext", "name": "People"});
+            let bar = json!({"role": "toolbar", "children": [button(1)]});
+            targets(&json!({"tree": {"role": "window", "children": [title, bar, row]}}))
+        };
+        let all = two("Ann");
+        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
+        assert!(p.still(&all).is_ok() && p.still(&two("nobody")).is_err());
+    }
+
+    /// Finder's free space changes by the second, and its icon view adds empty holders: neither is another element.
+    #[test]
+    fn what_changes_by_itself_isnt_a_change() {
+        let look = |free: &str, holders: usize, file: &str| {
+            let status = json!({"role": "statictext", "name": format!("3 items, {free} GB available")});
+            let mut all = vec![json!({"role": "image", "name": file}), status];
+            all.push(json!({"role": "button", "name": "Eject", "ref_id": "@s1:e1"}));
+            all.extend((0..holders).map(|_| json!({"role": "group"})));
+            targets(&json!({"tree": {"role": "window", "children": [{"role": "group", "children": all}]}}))
+        };
+        let all = look("25,81", 0, "notes.txt");
+        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
+        let later = look("25,83", 1, "notes.txt");
+        assert!(all[0].found(&later).is_some() && p.still(&later).is_ok());
+        assert!(p.still(&look("25,81", 0, "other.txt")).is_err());
+        assert_eq!(sizeless("Order 123, 3 items"), "Order 123, 3 items", "only sizes");
+    }
+
+    /// The rest of the window's words may change under a batch, but a yes is to all of it.
+    #[test]
+    fn a_window_that_changes_keeps_its_elements_and_ends_a_yes() {
+        let look = |clock: &str| {
+            targets(&json!({"tree": {"role": "window", "children": [{"role": "statictext", "name": clock},
+                {"role": "button", "name": "Export", "ref_id": "@s1:e1"}]}}))
+        };
+        let all = look("10:41");
+        assert!(all[0].found(&look("10:42")).is_some());
+        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
+        assert!(p.still(&all).is_ok() && p.still(&look("10:42")).is_err());
     }
 
     #[test]
