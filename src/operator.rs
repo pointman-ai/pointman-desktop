@@ -33,7 +33,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 const RULES: &str = r#"You operate one window of a desktop app to reach a goal. Each turn you get its elements, one a line: ref, role, name, = value, [states]. Indented elements are inside the one above.
 Reply with ONLY a JSON object, no prose, no code fence:
 {"actions":[["click","e3"],["set","e5","the text"]]}
-Actions: click, toggle, expand, collapse, focus, scroll, clear, each with a ref; set (replaces a field's whole text), type (adds text) and select (picks a choice), each with a ref and a text; ["more"] shows a shortened window in full.
+Actions: click (also turns a checkbox on or off), expand, collapse, focus, scroll, clear, each with a ref; set (replaces a field's whole text), type (adds text) and select (picks a choice), each with a ref and a text; ["more"] shows a shortened window in full.
 - List every action you can already decide on this screen, in order, ending with one that changes the screen. Use only refs from the latest screen.
 - When the latest screen shows the goal is met: {"done":true,"summary":"one short sentence","proof":["e5"]}, with the refs that show it. Never in the same reply as actions.
 - When you can't go on: {"stuck":"why, in one sentence"}.
@@ -205,47 +205,37 @@ struct Loop<'a> {
 }
 
 impl Loop<'_> {
+    /// The window may have changed since the model saw it, by an earlier action of the same reply or by itself, and
+    /// an app that reuses its rows gives an old ref to another row (agent-desktop checks its role, not its name). So
+    /// each action is found again in a look taken just before it, checked there, and done with that look's ref.
     fn act(&mut self, a: &Action, seen: &Seen) -> anyhow::Result<Did> {
         let whole = if a.at.contains(':') { a.at.clone() } else { format!("@{}:{}", seen.snapshot, a.at) };
-        let Some(t) = seen.targets.iter().find(|t| t.ref_id == whole) else {
+        let Some(i) = seen.targets.iter().position(|t| t.ref_id == whole) else {
             return Ok(Did::Not(format!("{} isn't on the latest screen", clip(&a.at, 40))));
         };
-        match gate::check(a, t, &seen.targets, &self.goal.allow) {
-            Verdict::Run => self.run(a, t),
-            Verdict::Refuse(why) => Ok(Did::Not(format!("{} is refused: {why}", said(a, t)))),
-            Verdict::Ask(why) => self.pause(a, t, why),
-            Verdict::RunFresh => {
-                let p = Pending::new(a.clone(), t.clone(), "the call allowed it".into(), &seen.targets);
-                let now = match look(self.desk, self.goal)? {
-                    Ok(now) => now,
-                    Err(e) => return Ok(Did::Not(e)),
-                };
-                // what an earlier action in this reply wrote is no reason to stop: the element and the rules are
-                let Some(t) = p.found(&now.targets) else {
-                    return Ok(Did::Not(format!("{} isn't there any more", said(a, t))));
-                };
-                match gate::check(a, &t, &now.targets, &self.goal.allow) {
-                    Verdict::RunFresh if !now.whole => {
-                        self.pause(a, &t, "the call allowed it, but the window couldn't be read whole".into())
-                    }
-                    Verdict::RunFresh => self.run(a, &t),
-                    Verdict::Ask(why) => self.pause(a, &t, why),
-                    _ => Ok(Did::Not(format!("{} changed before it was done", said(a, &t)))),
-                }
+        let t = &seen.targets[i];
+        let now = match look(self.desk, self.goal)? {
+            Ok(now) => now,
+            Err(e) => return Ok(Did::Not(e)),
+        };
+        // nothing moved: it's where it was, even among others just like it
+        let found = if now.lines == seen.lines {
+            now.targets.get(i).filter(|n| n.same(t)).cloned()
+        } else {
+            t.found(&now.targets)
+        };
+        let Some(t) = found else {
+            return Ok(Did::Not(format!("{} isn't there any more, or there's more than one like it now", said(a, t))));
+        };
+        let pause = |why| Ok(Did::Pause(Box::new(Pending::new(a.clone(), t.clone(), why, &now.targets))));
+        match gate::check(a, &t, &now.targets, &self.goal.allow) {
+            Verdict::Allowed if !now.whole => {
+                pause("the call allowed it, but the window couldn't be read whole".into())
             }
+            Verdict::Run | Verdict::Allowed => self.run(a, &t),
+            Verdict::Refuse(why) => Ok(Did::Not(format!("{} is refused: {why}", said(a, &t)))),
+            Verdict::Ask(why) => pause(why),
         }
-    }
-
-    /// Stops for a yes, on the window as it is now: earlier actions of the same reply may have written in it.
-    fn pause(&mut self, a: &Action, t: &Target, why: String) -> anyhow::Result<Did> {
-        let p = Pending::new(a.clone(), t.clone(), why.clone(), &[]);
-        Ok(match look(self.desk, self.goal)? {
-            Err(e) => Did::Not(e),
-            Ok(now) => match p.found(&now.targets) {
-                Some(t) => Did::Pause(Box::new(Pending::new(a.clone(), t, why, &now.targets))),
-                None => Did::Not(format!("{} isn't there any more, or there's more than one", said(a, t))),
-            },
-        })
     }
 
     fn run(&mut self, a: &Action, t: &Target) -> anyhow::Result<Did> {

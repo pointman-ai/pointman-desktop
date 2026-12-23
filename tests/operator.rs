@@ -99,7 +99,7 @@ fn it_works_to_done_with_proof_off_the_screen() {
     let (r, shown) = go(&mut chat, json!([]), vec![json!({"actions": [["set", "e1", "--headed"]]}), done], None);
     let End::Done { proof, .. } = r.end else { panic!("{:?}", r.end) };
     assert_eq!(proof, ["textfield Message = --headed"], "only what's on screen counts");
-    assert_eq!(chat.acts, [["set-value", "--", "@s1:e1", "--headed"]], "a text is never read as a flag");
+    assert_eq!(chat.acts, [["set-value", "--", "@s2:e1", "--headed"]], "a text is never read as a flag");
     assert!(shown[0].starts_with("Goal: Tell Sam hi\nChat, Sam (w-1)") && !shown[1].contains("Goal:"), "{shown:?}");
 }
 
@@ -125,6 +125,47 @@ fn a_send_in_a_batch_stops_and_a_yes_does_it_once() {
     assert!(matches!(r.end, End::NeedsApproval(_)), "{:?}", r.end);
     assert_eq!(chat.sent, ["hi"]);
     assert!(shown[0].contains("The person agreed to this, and it's done, once: click button Send"), "{shown:?}");
+}
+
+/// A list that reuses its rows, as a Mac table does: an old ref presses whatever is in that row now.
+struct People {
+    rows: Vec<&'static str>,
+    pressed: Vec<&'static str>,
+}
+
+impl Desk for People {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            let row = |(i, who): (usize, &&str)| {
+                json!({"role": "row", "children": [{"role": "statictext", "name": who},
+                    {"role": "link", "name": "Details", "ref_id": format!("@s1:e{}", i + 1)}]})
+            };
+            let rows: Vec<Value> = self.rows.iter().enumerate().map(row).collect();
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "People", "complete": true,
+                "window": {"id": "w-1", "title": "People"}, "snapshot_id": "s1",
+                "tree": {"role": "window", "name": "People", "children": rows}}}));
+        }
+        let i: usize = args[1].rsplit('e').next().unwrap().parse()?;
+        self.pressed.push(self.rows[i - 1]);
+        // someone is added at the top after the first press
+        if self.rows[0] != "New" {
+            self.rows.insert(0, "New");
+        }
+        Ok(json!({"ok": true, "command": args[0], "data": {}}))
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+#[test]
+fn a_moved_row_is_still_the_one_the_model_chose() {
+    let mut people = People { rows: vec!["Ann", "Dan"], pressed: vec![] };
+    let mut mind = Script(vec![json!({"actions": [["click", "e1"], ["click", "e2"]]})], vec![]);
+    let until = Instant::now() + Duration::from_secs(20);
+    operator::run(&mut people, &mut mind, &goal(json!([])), until, None).unwrap();
+    assert_eq!(people.pressed, ["Ann", "Dan"], "e2 was Dan's when the model saw it, and is Ann's now");
 }
 
 /// The outline would show both as `a b`, and a model that can't see its own line break does it again.

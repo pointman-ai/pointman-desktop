@@ -6,9 +6,8 @@
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
-/// What the operator can ask for. `text` goes with `set` and `type`.
-pub const VERBS: [&str; 10] =
-    ["click", "set", "type", "clear", "select", "toggle", "expand", "collapse", "scroll", "focus"];
+/// What the operator can ask for: one word for each thing, so an `allow` for `click` isn't missed for a `toggle`. `text` goes with `set` and `type`.
+pub const VERBS: [&str; 9] = ["click", "set", "type", "clear", "select", "expand", "collapse", "scroll", "focus"];
 
 /// Words in a name that mean it can't be undone or speaks for the person: a yes each time, whatever the call allowed.
 #[rustfmt::skip]
@@ -44,11 +43,22 @@ pub struct Target {
     pub states: Vec<String>,
     /// The names of what it's inside, outermost first.
     pub within: Vec<String>,
+    /// The words beside it, as in its row: which of six Deletes it is.
+    pub near: Vec<String>,
 }
+
+/// More words than this around an element are a page, not its row.
+const ROW: usize = 12;
 
 impl Target {
     fn is(&self, state: &str) -> bool {
         self.states.iter().any(|s| s == state)
+    }
+
+    /// This element in another look at the window: None when it's gone, or there are two.
+    pub fn found(&self, all: &[Target]) -> Option<Target> {
+        let mut same = all.iter().filter(|t| t.same(self));
+        same.next().filter(|_| same.next().is_none()).cloned()
     }
 
     pub fn is_field(&self) -> bool {
@@ -56,8 +66,8 @@ impl Target {
     }
 
     /// The same element as far as a person could tell, in two looks at one window.
-    fn same(&self, o: &Target) -> bool {
-        (&self.role, &self.name, &self.within) == (&o.role, &o.name, &o.within)
+    pub fn same(&self, o: &Target) -> bool {
+        (&self.role, &self.name, &self.within, &self.near) == (&o.role, &o.name, &o.within, &o.near)
     }
 }
 
@@ -72,7 +82,19 @@ fn text(v: &Value) -> String {
 
 /// Every element of a snapshot that can be acted on.
 pub fn targets(data: &Value) -> Vec<Target> {
-    fn walk(v: &Value, within: &mut Vec<String>, out: &mut Vec<Target>) {
+    /// The plain words in `v`.
+    fn labels(v: &Value, out: &mut Vec<String>) {
+        if v["role"] == "statictext" {
+            let name = text(&v["name"]);
+            out.push(if name.is_empty() { text(&v["value"]) } else { name });
+            out.retain(|w| !w.is_empty());
+        }
+        for c in v["children"].as_array().into_iter().flatten() {
+            labels(c, out);
+        }
+    }
+    /// `near` is the words of the closest holder that has some.
+    fn walk(v: &Value, within: &mut Vec<String>, near: &[String], out: &mut Vec<Target>) {
         let name = text(&v["name"]);
         if let Some(r) = v["ref_id"].as_str() {
             out.push(Target {
@@ -88,21 +110,29 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     .map(Into::into)
                     .collect(),
                 within: within.clone(),
+                near: near.to_vec(),
             });
         }
+        let mut own = Vec::new();
+        labels(v, &mut own);
+        let near = match own.len() {
+            0 => near,
+            1..=ROW if v["role"] != "window" => &own,
+            _ => &[],
+        };
         let named = !name.is_empty();
         if named {
             within.push(name);
         }
         for c in v["children"].as_array().into_iter().flatten() {
-            walk(c, within, out);
+            walk(c, within, near, out);
         }
         if named {
             within.pop();
         }
     }
     let mut out = Vec::new();
-    walk(&data["tree"], &mut Vec::new(), &mut out);
+    walk(&data["tree"], &mut Vec::new(), &[], &mut out);
     out
 }
 
@@ -150,8 +180,8 @@ impl Allow {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Run,
-    /// Allowed by the call: run once the window has been read again and still says so.
-    RunFresh,
+    /// Runs because the call allowed it, on the only element here it can mean.
+    Allowed,
     /// Stops for a yes, and why.
     Ask(String),
     /// Never done here, yes or no, and why.
@@ -214,7 +244,7 @@ fn ask_unless(allow: &[Allow], a: &Action, t: &Target, all: &[Target], why: Stri
     if all.iter().filter(|o| o.role == t.role && o.name == t.name).count() > 1 {
         return Verdict::Ask("the call allowed it, but more than one element here has that role and name".into());
     }
-    Verdict::RunFresh
+    Verdict::Allowed
 }
 
 /// The first word of `name` that stops for a yes each time.
@@ -242,7 +272,7 @@ impl Pending {
 
     /// The approved element in the window as it is now; an error says what changed since the yes was asked for.
     pub fn still(&self, all: &[Target]) -> Result<Target, String> {
-        let t = self.found(all).ok_or("it isn't there any more, or there's more than one")?;
+        let t = self.target.found(all).ok_or("it isn't there any more, or there's more than one")?;
         if t.is("secure") || t.is("disabled") {
             return Err("it can't be pressed now".into());
         }
@@ -252,15 +282,9 @@ impl Pending {
         Ok(t)
     }
 
-    /// The same element in another look at the window: None when it's gone, or there are two.
-    pub fn found(&self, all: &[Target]) -> Option<Target> {
-        let mut same = all.iter().filter(|t| t.same(&self.target));
-        same.next().filter(|_| same.next().is_none()).cloned()
-    }
-
     pub fn json(&self) -> Value {
         json!({"action": self.action.verb, "role": self.target.role, "name": self.target.name,
-            "text": self.action.text, "in": self.target.within, "why": self.why})
+            "text": self.action.text, "in": self.target.within, "beside": self.target.near, "why": self.why})
     }
 }
 
@@ -280,6 +304,7 @@ mod tests {
             value: String::new(),
             states: vec![],
             within: vec![],
+            near: vec![],
         }
     }
 
@@ -326,9 +351,7 @@ mod tests {
         for (role, name) in [("button", ""), ("button", "Frobnicate"), ("menuitem", "Export"), ("link", "Löschen")] {
             assert!(asks(verdict("click", &el(role, name), &[])), "{role} {name}");
         }
-        for verb in ["click", "toggle"] {
-            assert!(asks(verdict(verb, &el("checkbox", "File Sharing"), &[])), "a setting");
-        }
+        assert!(asks(verdict("click", &el("checkbox", "File Sharing"), &[])), "a setting");
         assert!(asks(verdict("select", &el("combobox", "Theme"), &[])));
         assert!(asks(verdict("set", &el("slider", "Volume"), &[])));
     }
@@ -336,9 +359,9 @@ mod tests {
     #[test]
     fn allow_is_the_exact_action_role_and_name() {
         let bold = el("checkbox", "bold");
-        assert_eq!(verdict("click", &bold, &allow("click", "checkbox", "bold")), Verdict::RunFresh);
+        assert_eq!(verdict("click", &bold, &allow("click", "checkbox", "bold")), Verdict::Allowed);
         for a in
-            [allow("toggle", "checkbox", "bold"), allow("click", "button", "bold"), allow("click", "checkbox", "Bold")]
+            [allow("select", "checkbox", "bold"), allow("click", "button", "bold"), allow("click", "checkbox", "Bold")]
         {
             assert!(asks(verdict("click", &bold, &a)), "{a:?}");
         }
@@ -409,6 +432,24 @@ mod tests {
         let mut elsewhere = send;
         elsewhere.within = vec!["Reply to all".into()];
         assert!(p.still(&[body, elsewhere]).is_err(), "another part of the window");
+    }
+
+    /// Rows alike but for their words: a yes to Ann's Delete isn't one to Dan's.
+    #[test]
+    fn a_rows_button_is_known_by_its_row() {
+        let row = |who: &str, n: u8| {
+            json!({"role": "row", "children": [
+                {"role": "cell", "children": [{"role": "statictext", "name": who}]},
+                {"role": "cell", "children": [{"role": "button", "name": "Delete", "ref_id": format!("@s1:e{n}")}]}]})
+        };
+        let list = |rows: Vec<Value>| targets(&json!({"tree": {"role": "window", "name": "People", "children": rows}}));
+        let all = list(vec![row("Ann", 1), row("Dan", 2)]);
+        assert_eq!((&all[0].near[..], &all[1].near[..]), (&["Ann".to_string()][..], &["Dan".to_string()][..]));
+        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
+        assert_eq!(p.json()["beside"], json!(["Ann"]), "and the person is shown which");
+        assert_eq!(p.still(&list(vec![row("New", 1), row("Ann", 2), row("Dan", 3)])).unwrap().ref_id, "@s1:e2");
+        assert!(p.still(&list(vec![row("Dan", 1)])).is_err(), "the only Delete left is another row's");
+        assert!(p.still(&list(vec![row("Ann", 1), row("Ann", 2)])).is_err(), "which Ann?");
     }
 
     #[test]
