@@ -81,7 +81,7 @@ fn operates_textedit() {
         let text = seen.contains("\"Passport, charger, socks\"");
         let state = |k: &str| {
             let lines = desktop::outline::lines(&serde_json::from_str::<serde_json::Value>(&seen).unwrap()["data"]);
-            lines.iter().any(|l| l.words.contains(k) && l.state.contains("checked"))
+            lines.iter().any(|l| l.name.contains(k) && l.state.contains("checked"))
         };
         let ok = r["state"] == "done" && text && (state("align centre") || state("align center"));
         println!("run {run}: state={} text={text} ok={ok}", r["state"]);

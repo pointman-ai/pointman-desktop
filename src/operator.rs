@@ -320,7 +320,7 @@ pub fn run(
             let proof = reply["proof"].as_array().into_iter().flatten().filter_map(Value::as_str);
             let proof = proof
                 .filter_map(|r| seen.lines.iter().find(|l| l.at.as_deref() == Some(r)))
-                .map(|l| format!("{}{}", l.words, l.state))
+                .map(|l| format!("{}{}", l.words(clip), l.state))
                 .collect();
             let summary = clip(reply["summary"].as_str().unwrap_or("done"), 300);
             steps.push(step);
