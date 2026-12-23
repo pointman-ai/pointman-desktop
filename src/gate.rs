@@ -44,10 +44,6 @@ const PLACES: [&str; 8] =
 const OPENERS: [&str; 3] = ["combobox", "menubutton", "popupbutton"];
 /// Free text. Not a combobox: a Mac's pop-up menu is one too, and writing in it picks a choice.
 const FIELDS: [&str; 4] = ["textfield", "textarea", "searchfield", "textbox"];
-/// A window's own question. A page can make these too, so not in one.
-const DIALOGS: [&str; 4] = ["sheet", "dialog", "alert", "alertdialog"];
-/// In one of these a button is about one thing of several.
-const LISTS: [&str; 6] = ["cell", "table", "list", "listbox", "outline", "grid"];
 /// These change by themselves, or as the person scrolls.
 const MOVING: [&str; 3] = ["scrollbar", "handle", "progressbar"];
 /// One of a list: which one it is, is what its words say.
@@ -74,8 +70,6 @@ pub struct Target {
     pub page: bool,
     /// It's in a row that nothing read here tells from another row.
     pub unknown: bool,
-    /// It's surely a dialog's own Cancel: it closes the question and does nothing.
-    pub own_cancel: bool,
     /// What's selected in the window, for a button outside the rows: a toolbar's Delete is to that.
     pub selected: Arc<[String]>,
     /// All there is around it, as one number: a yes is off when it changes. In a row, that's the row. Elsewhere it's
@@ -96,10 +90,14 @@ impl Target {
 
     /// This element in another look at the window: None when it's gone, there are two, or it can't be told.
     pub fn found(&self, all: &[Target]) -> Option<Target> {
+        self.only(all, Target::same)
+    }
+
+    fn only(&self, all: &[Target], is: fn(&Target, &Target) -> bool) -> Option<Target> {
         if self.unknown {
             return None;
         }
-        let mut same = all.iter().filter(|t| t.same(self));
+        let mut same = all.iter().filter(|t| is(self, t));
         same.next().filter(|_| same.next().is_none()).cloned()
     }
 
@@ -121,6 +119,12 @@ impl Target {
         let near = |t: &Target| t.near.iter().map(|w| sizeless(w)).collect::<Vec<_>>();
         (&self.role, &self.name, &self.within, self.page) == (&o.role, &o.name, &o.within, o.page)
             && (self.page || near(self) == near(o))
+    }
+
+    /// The same for a yes: a size beside it ("50 GB") may be what the person agreed to, so only a page's or a large
+    /// window's words may differ.
+    fn same_for_a_yes(&self, o: &Target) -> bool {
+        self.same(o) && ((self.page && self.near.len() > ROW) || self.near == o.near)
     }
 }
 
@@ -194,9 +198,9 @@ fn alike(v: &Value, key: &(String, String)) -> usize {
     usize::from(one) + children(v).map(|c| alike(c, key)).sum::<usize>()
 }
 
-/// Everything `v` holds, as a number.
-fn print_of(v: &Value) -> u64 {
-    fn feed(v: &Value, h: &mut DefaultHasher) {
+/// Everything `v` holds, as a number. Only the `whole` window's leaves out sizes: in a row they may be what's agreed to.
+fn print_of(v: &Value, whole: bool) -> u64 {
+    fn feed(v: &Value, whole: bool, h: &mut DefaultHasher) {
         let role = v["role"].as_str().unwrap_or_default();
         if MOVING.contains(&role) {
             return;
@@ -206,14 +210,14 @@ fn print_of(v: &Value) -> u64 {
         // an empty holder says nothing, and apps add and drop them
         if !v["ref_id"].is_null() || checked || selected || !(name.is_empty() && value.is_empty()) {
             // a field's text is compared as it is
-            let as_is = FIELDS.contains(&role);
-            let value = if as_is { value } else { sizeless(&value) };
-            (role, sizeless(&name), value, checked, selected).hash(h);
+            let value = if whole && !FIELDS.contains(&role) { sizeless(&value) } else { value };
+            let name = if whole { sizeless(&name) } else { name };
+            (role, name, value, checked, selected).hash(h);
         }
-        children(v).for_each(|c| feed(c, h));
+        children(v).for_each(|c| feed(c, whole, h));
     }
     let mut h = DefaultHasher::new();
-    feed(v, &mut h);
+    feed(v, whole, &mut h);
     h.finish()
 }
 
@@ -225,29 +229,6 @@ fn selected(v: &Value, out: &mut Vec<String>) {
         out.push(own.into_iter().find(|w| !w.is_empty()).unwrap_or_else(|| "(no name)".into()));
     }
     children(v).for_each(|c| selected(c, out));
-}
-
-/// The things in `v` that speak of cancelling, a button and its own text as one.
-fn cancels(v: &Value) -> usize {
-    let says = |k: &str| text(&v[k]).to_lowercase().contains("cancel");
-    if says("name") || says("value") {
-        return 1;
-    }
-    children(v).map(cancels).sum()
-}
-
-/// Whether a Cancel inside `path` (outermost first) is surely a dialog's own: the dialog isn't a page's, the button
-/// isn't in a list, and nothing else in the dialog is about cancelling.
-fn dialogs_own(path: &[&Value]) -> bool {
-    let role = |v: &Value| v["role"].as_str().unwrap_or_default().to_string();
-    if path.iter().any(|v| ["webarea", "document"].contains(&role(v).as_str())) {
-        return false;
-    }
-    let Some(at) = path.iter().rposition(|v| DIALOGS.contains(&role(v).as_str())) else {
-        return false;
-    };
-    let listed = |v: &&Value| LISTS.contains(&role(v).as_str()) || ROWS.contains(&role(v).as_str());
-    !path[at..].iter().any(listed) && cancels(path[at]) == 1
 }
 
 /// Every element of a snapshot that can be acted on.
@@ -297,7 +278,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
             around.near = own.clone().into();
             around.row = true;
             around.page = false;
-            around.print = print_of(v);
+            around.print = print_of(v, false);
         }
         if let Some(r) = v["ref_id"].as_str() {
             let key = (role.to_string(), name.clone());
@@ -309,7 +290,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 if whole.counts.get(&key).is_some_and(|n| *n > 1) {
                     // the part of the window that's its alone is its row, whatever it's made of
                     let part = path.iter().rev().take_while(|p| alike(p, &key) == 1).last();
-                    print = print_of(part.unwrap_or(&v));
+                    print = print_of(part.unwrap_or(&v), false);
                     let mut own = Vec::new();
                     part.iter().for_each(|p| _ = words(p, true, &mut own));
                     if !own.is_empty() {
@@ -334,7 +315,6 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 near,
                 page,
                 unknown: around.unknown,
-                own_cancel: role == "button" && name.eq_ignore_ascii_case("cancel") && dialogs_own(path),
                 selected: chosen,
                 around: print,
             });
@@ -368,7 +348,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
     let (mut counts, mut chosen) = (HashMap::new(), Vec::new());
     count(tree, &mut counts);
     selected(tree, &mut chosen);
-    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree) };
+    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree, true) };
     let around = Around { near: Arc::new([]), page: false, row: false, unknown: false, print: 0 };
     walk(tree, &whole, &mut Vec::new(), &mut Vec::new(), &around, &mut out);
     out
@@ -468,8 +448,7 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
         return Ask("it has no name, so what it does isn't known".into());
     }
     let only_looks = verb == "click" && t.name.is_ascii() && HARMLESS.contains(&t.name.to_lowercase().as_str());
-    // before the words that stop: a dialog's own Cancel is harmless, and any other may cancel an order
-    if t.role == "button" && (only_looks || (verb == "click" && t.own_cancel)) {
+    if t.role == "button" && only_looks {
         return Run;
     }
     if let Some(w) = grave(&t.name) {
@@ -537,7 +516,7 @@ pub struct Pending {
 
 impl Pending {
     pub fn new(action: Action, target: Target, why: String, all: &[Target]) -> Pending {
-        let certain = target.found(all).is_some();
+        let certain = target.only(all, Target::same_for_a_yes).is_some();
         Pending { action, target, why, fields: fields(all), certain }
     }
 
@@ -546,7 +525,8 @@ impl Pending {
         if !self.certain {
             return Err("the window didn't say which one it was".into());
         }
-        let t = self.target.found(all).ok_or("it isn't there any more, or there's more than one")?;
+        let t =
+            self.target.only(all, Target::same_for_a_yes).ok_or("it isn't there any more, or there's more than one")?;
         if t.is("secure") || t.is("disabled") {
             return Err("it can't be pressed now".into());
         }
@@ -607,7 +587,6 @@ mod tests {
             near: Arc::new([]),
             page: false,
             unknown: false,
-            own_cancel: false,
             selected: Arc::new([]),
             around: 0,
         }
@@ -901,31 +880,26 @@ mod tests {
         assert!(p.still(&other).is_err(), "a yes is to that To as well");
     }
 
-    /// Only a dialog's own Cancel surely changes nothing: a row's, a page's or a window's may cancel an order.
+    /// What a Cancel stops isn't known from around it: an order, a subscription, an install halfway.
     #[test]
-    fn a_cancel_runs_only_when_its_a_dialogs_own() {
-        let cancel = || json!({"role": "button", "name": "Cancel", "ref_id": "@s1:e1", "children": [{"role": "statictext", "name": "Cancel"}]});
+    fn every_cancel_asks() {
+        let cancel = || json!({"role": "button", "name": "Cancel", "ref_id": "@s1:e1"});
         let said = |s: &str| json!({"role": "statictext", "name": s});
-        let hold = |role: &str, children: Vec<Value>| json!({"role": role, "children": children});
-        let runs = |inside: Value| {
-            let all = targets(&json!({"tree": {"role": "window", "name": "Shop", "children": [inside]}}));
-            check(&act("click", None), all.iter().find(|t| t.name == "Cancel").unwrap(), &all, &[]) == Verdict::Run
-        };
-        for role in ["sheet", "dialog", "alert", "alertdialog"] {
-            assert!(runs(hold(role, vec![said("Save changes?"), hold("group", vec![cancel()])])), "{role}");
-        }
-        let order = || vec![said("Order 123"), cancel()];
-        for bad in [
-            hold("row", order()),
-            hold("group", order()),
-            hold("sheet", vec![hold("row", order())]),
-            hold("sheet", vec![hold("table", vec![hold("group", order())])]),
-            hold("webarea", vec![hold("dialog", order())]),
-            hold("dialog", vec![hold("webarea", order())]),
-            hold("dialog", vec![said("Cancel this order?"), cancel()]),
-            hold("dialog", vec![hold("group", order()), hold("group", order())]),
+        let hold =
+            |role: &str, name: &str, children: Vec<Value>| json!({"role": role, "name": name, "children": children});
+        for inside in [
+            hold("sheet", "", vec![said("Save changes?"), cancel()]),
+            hold("sheet", "Cancel order 123", vec![said("Are you sure?"), cancel()]),
+            hold("dialog", "", vec![hold("group", "Cancel subscription", vec![cancel()])]),
+            hold(
+                "sheet",
+                "",
+                vec![said("Installing the update"), json!({"role": "progressbar", "value": "40"}), cancel()],
+            ),
+            hold("row", "", vec![said("Order 123"), cancel()]),
         ] {
-            assert!(!runs(bad.clone()), "{bad}");
+            let all = targets(&json!({"tree": {"role": "window", "name": "Shop", "children": [inside]}}));
+            assert!(asks(check(&act("click", None), &all[0], &all, &allow("click", "button", "Cancel"))), "{inside}");
         }
     }
 
@@ -996,20 +970,34 @@ mod tests {
     }
 
     /// Finder's free space changes by the second, and its icon view adds empty holders: neither is another element.
+    /// It's in a status bar of its own, as here.
     #[test]
     fn what_changes_by_itself_isnt_a_change() {
-        let look = |free: &str, holders: usize, file: &str| {
-            let status = json!({"role": "statictext", "name": format!("3 items, {free} GB available")});
-            let mut all = vec![json!({"role": "image", "name": file}), status];
-            all.push(json!({"role": "button", "name": "Eject", "ref_id": "@s1:e1"}));
-            all.extend((0..holders).map(|_| json!({"role": "group"})));
-            targets(&json!({"tree": {"role": "window", "children": [{"role": "group", "children": all}]}}))
+        let look = |free: &str, holders: usize, files: &[&str]| {
+            let file = |n: &&str| json!({"role": "group", "children": [{"role": "image", "name": n, "ref_id": format!("@s1:{n}")}]});
+            let mut icons: Vec<Value> = files.iter().map(file).collect();
+            icons.extend((0..holders).map(|_| json!({"role": "group"})));
+            let status = json!({"role": "statictext", "name": format!("{} items, {free} GB available", files.len())});
+            targets(&json!({"tree": {"role": "window", "children": [{"role": "group", "children": [
+                {"role": "list", "children": icons}, {"role": "group", "children": [status]}]},
+                {"role": "toolbar", "children": [{"role": "button", "name": "Eject", "ref_id": "@s1:eject"}]}]}}))
         };
-        let all = look("25,81", 0, "notes.txt");
-        let p = Pending::new(act("click", None), all[0].clone(), String::new(), &all);
-        let later = look("25,83", 1, "notes.txt");
-        assert!(all[0].found(&later).is_some() && p.still(&later).is_ok());
-        assert!(p.still(&look("25,81", 0, "other.txt")).is_err());
+        let names: Vec<String> = (0..12).map(|n| format!("{n}.txt")).collect();
+        let many: Vec<&str> = names.iter().map(String::as_str).collect();
+        let all = look("25,81", 0, &many);
+        let later = look("25,83", 1, &many);
+        for t in [&all[0], all.last().unwrap()] {
+            let p = Pending::new(act("click", None), t.clone(), String::new(), &all);
+            assert!(t.found(&later).is_some() && p.still(&later).is_ok(), "{}", t.name);
+            let mut other = many.clone();
+            other[1] = "other.txt";
+            assert!(p.still(&look("25,81", 0, &other)).is_err(), "{}", t.name);
+        }
+        // among a few files it reads as beside each: the loop still finds one, and a yes is off
+        let few = look("25,81", 0, &["notes.txt"]);
+        let later = look("25,83", 0, &["notes.txt"]);
+        let p = Pending::new(act("click", None), few[0].clone(), String::new(), &few);
+        assert!(few[0].found(&later).is_some() && p.still(&later).is_err());
         assert_eq!(sizeless("Order 123, 3 items"), "Order 123, 3 items", "only sizes");
     }
 
@@ -1034,5 +1022,38 @@ mod tests {
         let t = &targets(&d)[0];
         assert_eq!(t.within, ["Chat"]);
         assert!(asks(verdict("click", t, &[])) && t.name.ends_with("Send"), "past where the outline cuts a name");
+    }
+
+    /// A size in the button's own row or group is what the person agreed to.
+    #[test]
+    fn a_yes_is_to_the_size_beside_it() {
+        let plan = |role: &str, size: &str| {
+            json!({"role": role, "children": [{"role": "statictext", "name": size},
+                {"role": "button", "name": "Buy", "ref_id": "@s1:e1"}]})
+        };
+        let look = |plans: Vec<Value>| targets(&json!({"tree": {"role": "window", "children": plans}}));
+        let ask = |all: &[Target]| Pending::new(act("click", None), all[0].clone(), String::new(), all);
+        for role in ["row", "group", "sheet"] {
+            for other in [vec![], vec![plan(role, "Free")], vec![plan(role, "100 GB")]] {
+                let with = |size: &str| look([vec![plan(role, size)], other.clone()].concat());
+                let p = ask(&with("50 GB"));
+                assert!(p.certain && p.still(&with("50 GB")).is_ok(), "{role}: nothing changed");
+                assert!(p.still(&with("200 GB")).is_err(), "{role}, beside {} more", other.len());
+            }
+        }
+        let small = |size: &str| targets(&json!({"tree": plan("window", size)}));
+        assert!(ask(&small("50 GB")).still(&small("200 GB")).is_err(), "a small window's only words");
+        // the size is a button's name, not text
+        for role in ["row", "group"] {
+            let used = |size: &str| {
+                let plan = |name: &str, size: &str| {
+                    json!({"role": role, "children": [{"role": "statictext", "name": name},
+                        {"role": "button", "name": size}, {"role": "button", "name": "Buy", "ref_id": "@s1:e1"}]})
+                };
+                look(vec![plan("Home", size), plan("Work", "1 TB")])
+            };
+            let p = ask(&used("50 GB"));
+            assert!(p.still(&used("50 GB")).is_ok() && p.still(&used("200 GB")).is_err(), "{role}");
+        }
     }
 }

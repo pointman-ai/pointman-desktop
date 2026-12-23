@@ -86,6 +86,9 @@ should be true at the end; click yourself when you need to see each step.
   `fields` (a message's text, who it's to), and ask. Only after their yes, call again
   with `resume`. A yes covers that one action. Without one, leave it.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
+- **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
+- **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't
+  open. Ask it what a folder holds, not to select, open or change anything there.
 - It refuses password fields, and presses no keys.
 
 ## Rules
