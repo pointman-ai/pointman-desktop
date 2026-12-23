@@ -91,6 +91,8 @@ should be true at the end; click yourself when you need to see each step.
 - **Finder: reading only, for now.** In the background Finder doesn't take a click on a file, and its view menu doesn't
   open. Ask it what a folder holds, not to select, open or change anything there.
 - It refuses password fields, and presses no keys.
+- **`TIMEOUT` reading a window that's behind others** (seen in VS Code): nothing was pressed. It reads
+  once it has been in front, which takes the person's focus, so ask them to bring it forward.
 
 ## Rules
 
