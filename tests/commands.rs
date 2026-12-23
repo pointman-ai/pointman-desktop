@@ -23,12 +23,13 @@ fn name(done: &Done) -> String {
 fn a_call_answers_its_envelope_and_a_line() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    let done =
-        node.run("desktop.run", json!({"args": ["snapshot", "--app", "Finder", "-i"], "agent": "@patchbay"})).unwrap();
+    let done = node
+        .run("desktop.run", json!({"args": ["snapshot", "--app", "TextEdit", "-i"], "agent": "@patchbay"}))
+        .unwrap();
     let r = &done.result;
     assert_eq!(r["ok"], true);
     assert_eq!(r["data"]["tree"]["children"][0]["ref_id"], "@s1:e1");
-    assert_eq!(r["text"], "snapshot: Finder, Downloads, 3 refs (snapshot s1)");
+    assert_eq!(r["text"], "snapshot: TextEdit, Downloads, 3 refs (snapshot s1)");
     assert_eq!(r["machine"], "testbox");
 
     let snap = &fake.calls_of("snapshot")[0];
@@ -47,8 +48,8 @@ fn a_step_answers_in_its_text() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
-    let look = step(json!(["snapshot", "--app", "Finder"]));
-    assert_eq!(look["text"], "Finder, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
+    let look = step(json!(["snapshot", "--app", "TextEdit"]));
+    assert_eq!(look["text"], "TextEdit, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
     assert!(fake.calls_of("cursor-overlay").is_empty(), "looking sets no cursor");
     assert!(step(json!(["click", "@s1:e1"]))["text"].as_str().unwrap().starts_with("click, delivered\n"));
@@ -58,7 +59,7 @@ fn a_step_answers_in_its_text() {
     assert_eq!(e["error"]["disposition"]["retry"], "safe");
     assert!(e["text"].as_str().unwrap().contains("unknown command"), "{e}");
 
-    let shot = node.run("desktop.step", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
+    let shot = node.run("desktop.step", json!({"args": ["screenshot", "--app", "TextEdit"]})).unwrap();
     assert_eq!(shot.outputs.len(), 1);
     assert!(shot.result["text"].as_str().unwrap().contains(&format!("posted as {}", name(&shot))), "{}", shot.result);
     let e = node.run("desktop.step", json!({"args": ["click", "@s1:e1"], "headed": true})).unwrap_err().to_string();
@@ -73,17 +74,17 @@ fn an_action_answers_what_it_changed() {
         let r = node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
         r["text"].as_str().unwrap().to_string()
     };
-    assert_eq!(step(json!(["press", "escape", "--app", "Finder"])).lines().count(), 1, "nothing seen yet: no look");
-    step(json!(["snapshot", "--app", "Finder"]));
+    assert_eq!(step(json!(["press", "escape", "--app", "TextEdit"])).lines().count(), 1, "nothing seen yet: no look");
+    step(json!(["snapshot", "--app", "TextEdit"]));
     assert_eq!(
         step(json!(["click", "@s1:e1"])),
-        "click, delivered\nChanged (older refs still work for the rest). Finder, Downloads (w-1). Refs: @s2:e1 for e1.\n\
+        "click, delivered\nChanged (older refs still work for the rest). TextEdit, Downloads (w-1). Refs: @s2:e1 for e1.\n\
          + e2 button Forward"
     );
     let last = fake.calls_of("snapshot").pop().unwrap();
     assert!(last.args.ends_with(&["--window-id".into(), "w-1".into()]), "{:?}", last.args);
     let looks = fake.calls_of("snapshot").len();
-    assert!(step(json!(["click", "@s1:e1"])).contains("\nNothing changed. Finder"));
+    assert!(step(json!(["click", "@s1:e1"])).contains("\nNothing changed. TextEdit"));
     assert_eq!(fake.calls_of("snapshot").len(), looks + 3, "it waits a little for something to change");
     assert_eq!(fake.calls_of("click").len(), 2, "and never acts twice");
     step(json!(["list-apps"]));
@@ -95,7 +96,7 @@ fn a_click_whose_effect_is_slow_is_looked_at_again() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
-    step(json!(["snapshot", "--app", "Finder"]));
+    step(json!(["snapshot", "--app", "TextEdit"]));
     fake.late();
     let r = step(json!(["click", "@s1:e1"]));
     assert!(r["text"].as_str().unwrap().ends_with("+ e2 button Forward"), "{r}");
@@ -109,17 +110,17 @@ fn an_older_ref_acts_on_its_own_row_or_not_at_all() {
     let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
     let clicked = || fake.calls_of("click").iter().map(|c| c.args.last().unwrap().clone()).collect::<Vec<_>>();
     fake.list("Ann Bob Cat Dan Eve Fay");
-    step(json!(["snapshot", "--app", "Finder"]));
-    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    step(json!(["snapshot", "--app", "TextEdit"]));
+    step(json!(["press", "cmd+n", "--app", "TextEdit"]));
     // the list used its rows' elements again, one down: agent-desktop would press the new row's
     fake.list("NEW Ann Bob Cat Dan Eve Fay");
-    step(json!(["press", "cmd+n", "--app", "Finder"]));
+    step(json!(["press", "cmd+n", "--app", "TextEdit"]));
     step(json!(["click", "@l1:e1"]));
     assert_eq!(clicked().len(), 1);
     assert!(clicked()[0].ends_with(":e2"), "Ann's Delete is the second now: {:?}", clicked());
 
     fake.list("NEW Bob Cat Dan Eve Fay");
-    step(json!(["press", "delete", "--app", "Finder"]));
+    step(json!(["press", "delete", "--app", "TextEdit"]));
     let r = step(json!(["click", "@l1:e1"]));
     assert_eq!((&r["ok"], &r["error"]["code"]), (&json!(false), &json!("STALE_REF")));
     assert_eq!(r["error"]["disposition"]["delivery"], "not_delivered");
@@ -135,7 +136,11 @@ fn every_agent_has_its_own_cursor_in_one_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let act = |agent: &str| json!({"args": ["click", "@s1:e1"], "agent": agent, "doing": "opening the render"});
-    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "patchbay", "doing": "looking"})).unwrap();
+    node.run(
+        "desktop.run",
+        json!({"args": ["snapshot", "--app", "TextEdit"], "agent": "patchbay", "doing": "looking"}),
+    )
+    .unwrap();
     node.run("desktop.run", act("patchbay")).unwrap();
     node.run("desktop.run", json!({"args": ["click", "@s1:e1"], "agent": "@deskprobe"})).unwrap();
     node.run("desktop.run", act("patchbay")).unwrap();
@@ -170,7 +175,7 @@ fn an_action_answers_before_its_watch_ends_and_a_look_has_none() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
     let click = json!({"args": ["click", "@s1:e1"], "agent": "a"});
-    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    node.run("desktop.run", json!({"args": ["snapshot", "--app", "TextEdit"], "agent": "a"})).unwrap();
     node.run("desktop.run", click).unwrap();
     let ahead = |command: &str| fake.calls_of(command)[0].args.iter().any(|a| a == "--answer-first");
     assert!(ahead("click") && !ahead("snapshot"));
@@ -212,17 +217,18 @@ fn an_ended_session_starts_again_once() {
 fn no_cursor_no_session() {
     let fake = Fake::new();
     let node = node(&fake, json!({"cursor": false}));
-    node.run("desktop.run", json!({"args": ["snapshot"], "agent": "a"})).unwrap();
+    node.run("desktop.run", json!({"args": ["snapshot", "--app", "TextEdit"], "agent": "a"})).unwrap();
     assert!(fake.calls_of("session").is_empty());
-    assert_eq!(fake.calls_of("snapshot")[0].args, ["snapshot"]);
+    assert_eq!(fake.calls_of("snapshot")[0].args, ["snapshot", "--app", "TextEdit"]);
 }
 
 #[test]
 fn a_call_with_its_own_scope_is_left_alone() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    node.run("desktop.run", json!({"args": ["--session", "mine", "snapshot"], "agent": "a"})).unwrap();
-    assert_eq!(fake.calls_of("snapshot")[0].args, ["--session", "mine", "snapshot"]);
+    node.run("desktop.run", json!({"args": ["--session", "mine", "snapshot", "--app", "TextEdit"], "agent": "a"}))
+        .unwrap();
+    assert_eq!(fake.calls_of("snapshot")[0].args, ["--session", "mine", "snapshot", "--app", "TextEdit"]);
 }
 
 #[test]
@@ -247,7 +253,7 @@ fn physical_input_only_where_its_allowed() {
 fn a_screenshot_is_posted_not_answered() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
-    let done = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder"]})).unwrap();
+    let done = node.run("desktop.run", json!({"args": ["screenshot", "--app", "TextEdit"]})).unwrap();
     assert_eq!(done.result["data"]["file"], name(&done));
     assert!(!done.result.to_string().contains("iVBORw0KGgo"), "no base64 in the answer");
     assert_eq!(done.outputs.len(), 1);
@@ -256,7 +262,7 @@ fn a_screenshot_is_posted_not_answered() {
     let another = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Mail"], "agent": "b"})).unwrap();
     assert_ne!(name(&another), name(&done), "the board keeps one file per name: each job's picture is its own");
 
-    let to_file = node.run("desktop.run", json!({"args": ["screenshot", "--app", "Finder", "out.png"]})).unwrap();
+    let to_file = node.run("desktop.run", json!({"args": ["screenshot", "--app", "TextEdit", "out.png"]})).unwrap();
     assert_eq!(to_file.outputs.len(), 1, "a file it wrote where it ran is posted too");
     assert!(to_file.outputs[0].path.ends_with("out.png"), "{:?}", to_file.outputs[0]);
 }
@@ -321,4 +327,43 @@ fn status_and_health_say_what_it_may_do() {
     } else {
         assert_ne!(access["state"], "STATE_OK", "{access}");
     }
+}
+
+/// Reading Finder can use up a Mac's memory: nothing reaches agent-desktop but the question whose a window is.
+#[test]
+fn finder_is_refused_before_anything_reads_it() {
+    if !MAC {
+        return;
+    }
+    let fake = Fake::new();
+    fake.finder();
+    let node = node(&fake, json!({"headed": true}));
+    let kept = node.state_dir_path().join("home/sessions/run-0/snapshots/s0");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("refmap.json"), r#"{"inner": {"@e1": {"source_app": "Finder"}}}"#).unwrap();
+    let batch = json!([{"command": "snapshot", "args": {"app": "Finder"}}]).to_string();
+    for args in [
+        json!(["snapshot", "--app", "Finder"]),
+        json!(["snapshot", "--app", "com.apple.finder"]),
+        json!(["snapshot", "--window-id", "w-2"]),
+        json!(["click", "@s0:e1"]),
+        json!(["batch", batch]),
+        json!(["snapshot"]),
+        json!(["--headed", "press", "escape"]),
+    ] {
+        for kind in ["desktop.run", "desktop.step"] {
+            let r = node.run(kind, json!({"args": args, "agent": "a"})).unwrap().result;
+            assert_eq!((&r["ok"], &r["error"]["code"]), (&json!(false), &json!("FINDER_OFF")), "{kind} {args}: {r}");
+            assert_eq!(r["error"]["disposition"]["delivery"], "not_delivered");
+            let text = r["text"].as_str().unwrap();
+            assert!(text.contains("use up the Mac's memory") && text.contains("Nothing was done"), "{text}");
+        }
+    }
+    let e = node.run("desktop.operate", json!({"goal": "x", "app": "Finder"})).unwrap_err().to_string();
+    assert!(e.contains("Finder is off for now") && e.contains("Use the shell"), "{e}");
+    assert!(fake.calls().iter().all(|c| c.args == ["list-windows"]), "{:?}", fake.calls());
+
+    let ok = |args: serde_json::Value| node.run("desktop.run", json!({"args": args, "agent": "a"})).unwrap().result;
+    assert_eq!(ok(json!(["list-windows", "--app", "Finder"]))["ok"], true, "its windows can be listed");
+    assert_eq!(ok(json!(["snapshot", "--window-id", "w-1"]))["ok"], true, "another app's window can be read");
 }
