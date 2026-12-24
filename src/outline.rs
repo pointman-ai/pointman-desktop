@@ -244,7 +244,10 @@ pub fn answer(env: &Value, max: usize) -> String {
         let could = &env["error"]["details"]["candidates"];
         let could =
             if could.is_null() { String::new() } else { format!("\nCandidates: {}", clip(&could.to_string(), max)) };
-        return format!("{}{}{could}", summary(env), missing(&env["error"]["details"]));
+        // `complete: false` is in many errors' details: only this one is about what was read
+        let details = &env["error"]["details"];
+        let unread = if details["offscreen_items_unread"] == true { missing(details) } else { "" };
+        return format!("{}{unread}{could}", summary(env));
     }
     if d["tree"].is_object() {
         // `--wait-for` answers an action with its own snapshot
@@ -470,6 +473,9 @@ mod tests {
         let late = json!({"ok": false, "command": "wait", "error": {"code": "TIMEOUT", "message": "No match.",
             "details": {"offscreen_items_unread": true}}});
         assert!(answer(&late, 4000).starts_with("wait: TIMEOUT No match. Incomplete: a long list's items"));
+        let clipboard = json!({"ok": false, "command": "clipboard-get", "error": {"code": "TIMEOUT",
+            "message": "The clipboard helper failed.", "details": {"complete": false}}});
+        assert_eq!(answer(&clipboard, 4000), "clipboard-get: TIMEOUT The clipboard helper failed.");
         let click = json!({"ok": true, "command": "click", "data": {"disposition": {"delivery": "delivered_verified"},
             "steps": [{"label": "AXPress"}]}});
         assert_eq!(answer(&click, 4000), "click, delivered_verified");
