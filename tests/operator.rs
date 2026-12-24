@@ -878,3 +878,46 @@ fn a_login_opens_nothing_else() {
         assert!(shown[1].contains(why), "{bad}: {}", shown[1]);
     }
 }
+
+/// One field, in a web page or not, that `focus` may be refused on.
+struct Form {
+    page: bool,
+    refuses: bool,
+    acts: Vec<String>,
+}
+
+impl Desk for Form {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            let text = if self.acts.iter().any(|a| a.starts_with("set-value")) { "Ada" } else { "" };
+            let role = if self.page { "webarea" } else { "group" };
+            let field = json!({"role": "textfield", "name": "Name", "value": text, "ref_id": "@s1:e1"});
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Form", "complete": true,
+                "window": {"id": "w-1", "title": "Form"}, "snapshot_id": "s1", "tree": {"role": "window", "name": "Form",
+                "children": [{"role": role, "name": "Page", "children": [{"role": "group", "children": [field]}]}]}}}));
+        }
+        self.acts.push(args.join(" "));
+        Ok(if args[0] == "focus" && self.refuses {
+            failed("not_delivered")
+        } else {
+            json!({"ok": true, "command": args[0], "data": {}})
+        })
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+#[test]
+fn a_page_s_field_is_focused_before_it_is_set() {
+    for (page, refuses) in [(true, false), (true, true), (false, false)] {
+        let mut form = Form { page, refuses, acts: vec![] };
+        let replies = vec![json!({"actions": [set("Name", 1, "Ada")]}), json!({"done": true, "summary": "In"})];
+        let until = Instant::now() + Duration::from_secs(20);
+        let r = operator::run(&mut form, &mut Script(replies, vec![]), &goal(json!([])), until, None).unwrap();
+        assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
+        let focus: &[&str] = if page { &["focus @s1:e1"] } else { &[] };
+        assert_eq!(form.acts, [focus, &["set-value -- @s1:e1 Ada"]].concat(), "page {page}, refuses {refuses}");
+    }
+}

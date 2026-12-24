@@ -377,7 +377,14 @@ impl Loop<'_> {
         self.desk.progress(&said(a, t));
         let env = match self.goal.login.as_ref().and_then(|l| gate::filled(a, l)) {
             Some(name) => self.desk.fill(&t.ref_id, name)?,
-            None => self.desk.call(&argv(a, t))?,
+            None => {
+                if a.verb == "set" && t.web && t.is_field() {
+                    // Safari may leave a field empty that isn't focused. Other browsers don't need it, so a field that
+                    // can't be focused is still tried: what `set` answers counts
+                    self.desk.call(&words(&["focus", &t.ref_id]))?;
+                }
+                self.desk.call(&argv(a, t))?
+            }
         };
         let sure = env["ok"] == true;
         // an error that doesn't say how far it got may have got there
