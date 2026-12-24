@@ -84,8 +84,10 @@ from the browser extension's `browser.*`, which are test logins for agents' own 
   only for this machine's own pages.
 - **Where:** the whole text of a `set` or `set-value`; a hidden one only in a field marked as a password field.
 - **What it lets the operator press without a yes** (`gate::check_login`): the only button of its kind called Sign in, Log
-  in or the like, once, after a value was typed and while its field is still there; Next or Continue after an email or
-  username, not after a password; a link called Sign in, once. All else stops as before.
+  in or the like, after a value was typed and while its field is still there; Next, after a password only when the window
+  has exactly one password field; Continue after an email or username, not after a password; a link called Sign in, once.
+  **One press per goal** once a hidden value is in: after it all of these stop, even if the password is typed again. All
+  else stops as before.
 - **Done is checked:** the site gets 5 s after the press. With the form still there, the answer is `stuck`, whatever the
   model says.
 

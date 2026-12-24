@@ -82,6 +82,8 @@ pub struct Target {
     pub states: Vec<String>,
     /// The names of what it's inside, outermost first.
     pub within: Vec<String>,
+    /// The outermost of those is the window's own title.
+    pub titled: bool,
     /// The words beside it, all of them: its row's, or those of the closest holder that has some. Which of six Deletes
     /// it is.
     pub near: Arc<[String]>,
@@ -270,6 +272,8 @@ pub fn targets(data: &Value) -> Vec<Target> {
         counts: HashMap<(String, String), usize>,
         selected: Arc<[String]>,
         print: u64,
+        /// The outermost name is the window's own title.
+        titled: bool,
     }
     fn count(v: &Value, counts: &mut HashMap<(String, String), usize>) {
         if v["ref_id"].is_string() {
@@ -344,6 +348,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     .map(Into::into)
                     .collect(),
                 within: within.clone(),
+                titled: whole.titled,
                 near,
                 page,
                 row: around.row,
@@ -381,7 +386,8 @@ pub fn targets(data: &Value) -> Vec<Target> {
     let (mut counts, mut chosen) = (HashMap::new(), Vec::new());
     count(tree, &mut counts);
     selected(tree, &mut chosen);
-    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree, true) };
+    let titled = tree["role"] == "window" && !text(&tree["name"]).is_empty();
+    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree, true), titled };
     let around = Around { near: Arc::new([]), page: false, row: false, unknown: false, print: 0 };
     walk(tree, &whole, &mut Vec::new(), &mut Vec::new(), &around, &mut out);
     out
@@ -512,8 +518,6 @@ const NO_LOGIN: &str = "it's a password field, and only a saved login goes in on
                         add`, and the call gives its name as `login`";
 /// The buttons and links that sign in, by their whole name.
 const SIGN_IN: [&str; 5] = ["sign in", "signin", "log in", "login", "log on"];
-/// What a form that asks for the email first calls its button.
-const NEXT: [&str; 2] = ["next", "continue"];
 
 /// The name of the login's value that `a` types.
 pub fn filled<'a>(a: &'a Action, login: &Login) -> Option<&'a str> {
@@ -544,33 +548,42 @@ pub fn check_login(a: &Action, t: &Target, all: &[Target], done: &[Done], login:
 }
 
 /// Pressing `t` signs in with the login the call gave: a link to the form, or the form's own button once the login is
-/// in it. Pressed once for each time it's filled in: a second try may lock the account.
+/// in it. Never after a press that a hidden value was typed before, even if it's typed again: a second try may lock
+/// the account.
 fn signs_in(t: &Target, all: &[Target], done: &[Done], login: &Login) -> bool {
     let name = t.name.to_lowercase();
     let alone = all.iter().filter(|o| o.role == t.role && o.name == t.name).count() == 1;
-    if !alone || t.is("disabled") {
+    let last = done.iter().rposition(pressed);
+    if !alone || t.is("disabled") || last.is_some_and(|p| typed_hidden(&done[..p], login).next().is_some()) {
         return false;
     }
-    let ready = || {
-        let (i, field) = last_filled(done, login)?;
-        (!done[i..].iter().any(pressed) && there(&done[i].target, all)).then_some(field)
-    };
+    let form = &done[last.map_or(0, |p| p + 1)..];
+    let hidden = typed_hidden(form, login).last();
+    let field = hidden.or_else(|| form.iter().rev().find(|d| filled(&d.action, login).is_some()));
+    let ready = field.is_some_and(|d| there(&d.target, all));
     match t.role.as_str() {
         "link" => SIGN_IN.contains(&name.as_str()) && !done.iter().any(|d| pressed(d) && d.target.name == t.name),
-        "button" if SIGN_IN.contains(&name.as_str()) => ready().is_some(),
-        // after a password these may agree to something else
-        "button" if NEXT.contains(&name.as_str()) => ready().is_some_and(|field| !login.hidden(field)),
+        "button" if SIGN_IN.contains(&name.as_str()) => ready,
+        // two password fields are a new account or a new password
+        "button" if name == "next" => ready && (hidden.is_none() || all.iter().filter(|t| t.is("secure")).count() == 1),
+        // after a password it may agree to something else
+        "button" if name == "continue" => ready && hidden.is_none(),
         _ => false,
     }
 }
 
-fn pressed(d: &Done) -> bool {
-    d.action.verb == "click" && ["button", "link"].contains(&d.target.role.as_str())
+/// A button or link, or keys that may do the same: a Return the person agreed to.
+pub fn pressed(d: &Done) -> bool {
+    match d.action.verb.as_str() {
+        "click" => ["button", "link"].contains(&d.target.role.as_str()),
+        "type" => d.action.text.as_deref().is_some_and(|s| s.contains(char::is_control)),
+        _ => false,
+    }
 }
 
-/// The last value of the login that was typed: where in `done`, and its name.
-fn last_filled<'a>(done: &'a [Done], login: &Login) -> Option<(usize, &'a str)> {
-    done.iter().enumerate().rev().find_map(|(i, d)| Some((i, filled(&d.action, login)?)))
+/// What typed one of the login's hidden values, in order.
+fn typed_hidden<'a>(done: &'a [Done], login: &'a Login) -> impl Iterator<Item = &'a Done> {
+    done.iter().filter(|d| filled(&d.action, login).is_some_and(|name| login.hidden(name)))
 }
 
 /// The field `was` is still in the window.
@@ -578,10 +591,10 @@ fn there(was: &Target, all: &[Target]) -> bool {
     all.iter().any(|t| (&t.role, &t.name, &t.within) == (&was.role, &was.name, &was.within))
 }
 
-/// Something was pressed after the login's hidden value was typed, and the field it's in is still there.
+/// Something was pressed after one of the login's hidden values was typed, and a field one went into is still there.
 pub fn still_signing_in(done: &[Done], all: &[Target], login: &Login) -> bool {
-    last_filled(done, login)
-        .is_some_and(|(i, name)| login.hidden(name) && done[i..].iter().any(pressed) && there(&done[i].target, all))
+    let last = done.iter().rposition(pressed);
+    last.is_some_and(|p| typed_hidden(&done[..p], login).any(|d| there(&d.target, all)))
 }
 
 /// What `a` changes about a setting, and what that was, so it can be put back: "checkbox Mute, was off". None when `t`
@@ -627,7 +640,8 @@ fn reaches_far(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
         return Some("what this setting does isn't known from its name".into());
     }
     let word = grave(&t.value).or_else(|| own.iter().find_map(|s| listed(s, &FAR)));
-    let word = word.or_else(|| t.within.iter().find_map(|s| listed(&fileless(s), &FAR)));
+    let title = t.within.first().filter(|_| t.titled).map(|s| fileless(s));
+    let word = word.or_else(|| title.iter().chain(&t.within[title.iter().len()..]).find_map(|s| listed(s, &FAR)));
     let word = word.or_else(|| t.near.iter().find_map(|s| listed(s, &GIVES)));
     word.map(|w| format!("it's a setting, and \"{w}\" says it may do more than can be put back"))
 }
@@ -836,6 +850,7 @@ mod tests {
             value: String::new(),
             states: vec![],
             within: vec![],
+            titled: false,
             near: Arc::new([]),
             page: false,
             row: false,
@@ -939,11 +954,22 @@ mod tests {
         ] {
             assert_eq!(fileless(title), is, "{title}");
         }
-        let mut align = Target { value: "0".into(), ..el("checkbox", "Align centre") };
-        align.within = vec!["Lunch plan.rtf".into()];
-        assert_eq!(verdict("click", &align, &[]), Verdict::Setting);
-        align.within.push("Plan and billing".into());
-        assert!(asks(verdict("click", &align, &[])), "a heading in it still counts");
+        // only the window's own title is a file's name: a heading that ends like one still counts
+        let inside = |root: &str, title: &str, heading: &str| {
+            let align = json!({"role": "checkbox", "name": "Align centre", "value": "0", "ref_id": "@s1:e1"});
+            let group = json!({"role": "group", "name": heading, "children": [align]});
+            let all = targets(&json!({"tree": {"role": root, "name": title, "children": [group]}}));
+            check(&act("click", None), &all[0], &all, &[])
+        };
+        assert_eq!(inside("window", "Lunch plan.rtf", "Text"), Verdict::Setting);
+        for (root, title, heading) in [
+            ("window", "Lunch plan.rtf", "Plan and billing"),
+            ("window", "Notes", "Who can access example.com"),
+            ("window", "", "Who can access example.com"),
+            ("group", "Who can access example.com", ""),
+        ] {
+            assert!(asks(inside(root, title, heading)), "{root} {title:?} {heading:?}");
+        }
     }
 
     #[test]

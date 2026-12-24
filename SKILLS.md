@@ -104,7 +104,7 @@ should be true at the end; click yourself when you need to see each step.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
 - **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
 - **The goal needs signing in:** give `login`, the name of a saved login (below). It types the values, and pressing Sign in
-  needs no yes. With no `login`, password fields are refused. It presses no keys.
+  needs no yes, once: after a rejected try it stops. With no `login`, password fields are refused. It presses no keys.
 - **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
   or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
   web page may be missing`. Reading the window pressed nothing, but an action before it may have landed: don't repeat it

@@ -295,8 +295,7 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
         .collect()
 }
 
-const NOT_SIGNED_IN: &str =
-    "the login was typed and Sign in was pressed once, but the form is still there, so it isn't \
+const NOT_SIGNED_IN: &str = "the login was typed and sent once, but the form is still there, so it isn't \
                              signed in as far as the window shows. Look at the window for what the site says";
 
 enum Did {
@@ -390,7 +389,7 @@ impl Loop<'_> {
         Ok(if sure { Did::Ok } else { Did::Maybe(summary(&env)) })
     }
 
-    /// Sign in was pressed and nothing after it, and the field its login went into is still in `seen`.
+    /// Something was pressed after the login's password was typed, and the field it's in is still in `seen`.
     fn still_signing_in(&self, seen: &Seen) -> bool {
         self.goal.login.as_ref().is_some_and(|l| gate::still_signing_in(&self.done, &seen.targets, l))
     }
@@ -398,7 +397,8 @@ impl Loop<'_> {
     /// The window after some actions: read again a little later while nothing shows.
     fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, Unread>, bool)> {
         thread::sleep(LANDS);
-        let by = Instant::now() + SIGNS_IN;
+        let just_pressed = self.done.last().is_some_and(gate::pressed);
+        let by = Instant::now() + if just_pressed { SIGNS_IN } else { Duration::ZERO };
         let mut tries = 0;
         loop {
             tries += 1;

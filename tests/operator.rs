@@ -710,26 +710,33 @@ struct Door {
     opens: bool,
     open: bool,
     acts: Vec<String>,
+    /// Two password fields: it makes an account.
+    new: bool,
 }
 
 impl Desk for Door {
     fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
         if args[0] == "snapshot" {
-            let children = if self.open {
+            let mut children = if self.open {
                 json!([{"role": "statictext", "name": "Welcome back"}])
             } else {
                 json!([{"role": "textfield", "name": "Email", "value": self.email, "ref_id": "@s1:e1"},
                     {"role": "textfield", "name": "Password", "states": ["secure"], "ref_id": "@s1:e2"},
                     {"role": "button", "name": "Sign in", "ref_id": "@s1:e3"},
                     {"role": "button", "name": "Sign in with Google", "ref_id": "@s1:e4"},
-                    {"role": "button", "name": "Continue", "ref_id": "@s1:e5"}])
+                    {"role": "button", "name": "Continue", "ref_id": "@s1:e5"},
+                    {"role": "button", "name": "Next", "ref_id": "@s1:e6"}])
             };
+            if self.new {
+                let again = json!({"role": "textfield", "name": "Again", "states": ["secure"], "ref_id": "@s1:e7"});
+                children.as_array_mut().unwrap().push(again);
+            }
             return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Web", "complete": true,
                 "window": {"id": "w-1", "title": "Shop"}, "snapshot_id": "s1",
                 "tree": {"role": "window", "name": "Shop", "children": children}}}));
         }
         self.acts.push(args.join(" "));
-        self.open = self.opens && args[1] == "@s1:e3" && self.password == PASSWORD;
+        self.open = self.opens && ["@s1:e3", "@s1:e6"].contains(&args[1].as_str()) && self.password == PASSWORD;
         Ok(json!({"ok": true, "command": args[0], "data": {}}))
     }
     fn fill(&mut self, at: &str, name: &str) -> anyhow::Result<Value> {
@@ -775,6 +782,55 @@ fn a_saved_login_signs_in_without_a_yes_or_the_model_seeing_it() {
     assert!(!format!("{shown:?} {r:?}").contains("hunter2"));
 }
 
+fn set(name: &str, n: usize, text: &str) -> Value {
+    json!(["set", name, at(n), text])
+}
+
+fn click(name: &str, n: usize) -> Value {
+    json!(["click", name, at(n)])
+}
+
+/// Email, Next, password, then the button: one press with the password in, whatever it's called.
+#[test]
+fn an_email_first_form_signs_in_without_a_yes() {
+    for (button, n) in [("Sign in", 3), ("Next", 6)] {
+        let mut door = Door { opens: true, ..Default::default() };
+        let email = json!({"actions": [set("Email", 1, "{{EMAIL}}"), click("Next", 6)]});
+        let password = json!({"actions": [set("Password", 2, "{{PASSWORD}}"), click(button, n)]});
+        let (r, _) = sign_in(&mut door, true, vec![email, password, json!({"done": true, "summary": "In"})]);
+        assert!(matches!(r.end, End::Done { .. }), "{button}: {:?}", r.end);
+        assert_eq!(door.acts.len(), 4, "{button}: {:?}", door.acts);
+    }
+}
+
+/// Each try may lock the account, so typing the password again doesn't buy another press.
+#[test]
+fn a_rejected_login_is_pressed_once() {
+    for (button, n) in [("Sign in", 3), ("Next", 6)] {
+        let refill =
+            json!({"actions": [set("Email", 1, "{{EMAIL}}"), set("Password", 2, "{{PASSWORD}}"), click(button, n)]});
+        let mut door = Door::default();
+        let (r, _) = sign_in(&mut door, true, vec![whole_form(), refill]);
+        assert!(matches!(&r.end, End::NeedsApproval(p) if p.action.name == button), "{:?}", r.end);
+        assert_eq!(door.acts.iter().filter(|a| a.starts_with("click")).count(), 1, "{:?}", door.acts);
+    }
+}
+
+/// The email typed after the password doesn't hide that the password is in.
+#[test]
+fn the_order_its_typed_in_doesnt_matter() {
+    let form = |button: &str, n: usize| json!({"actions": [set("Password", 2, "{{PASSWORD}}"), set("Email", 1, "{{EMAIL}}"), click(button, n)]});
+    let done = json!({"done": true, "summary": "Signed in"});
+    let (r, _) = sign_in(&mut Door::default(), true, vec![form("Sign in", 3), done]);
+    assert!(matches!(&r.end, End::Stuck(w) if w.contains("form is still there")), "{:?}", r.end);
+    let (r, _) = sign_in(&mut Door::default(), true, vec![form("Continue", 5)]);
+    assert!(matches!(&r.end, End::NeedsApproval(p) if p.action.name == "Continue"), "{:?}", r.end);
+    // two password fields: not a sign-in
+    let mut new = Door { new: true, ..Default::default() };
+    let (r, _) = sign_in(&mut new, true, vec![form("Next", 6)]);
+    assert!(matches!(&r.end, End::NeedsApproval(p) if p.action.name == "Next"), "{:?}", r.end);
+}
+
 /// Typed isn't signed in: Safari's pages may not notice a password that was written into them.
 #[test]
 fn a_form_thats_still_there_isnt_signed_in() {
@@ -789,8 +845,6 @@ fn a_form_thats_still_there_isnt_signed_in() {
 
 #[test]
 fn a_login_opens_nothing_else() {
-    let set = |name: &str, n: usize, text: &str| json!(["set", name, at(n), text]);
-    let click = |name: &str, n: usize| json!(["click", name, at(n)]);
     let (email, password) = (set("Email", 1, "{{EMAIL}}"), set("Password", 2, "{{PASSWORD}}"));
     // what stops for a yes, after these
     for (before, name, n) in [
