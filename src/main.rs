@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
+use desktop::login::{self, Login};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
 use desktop::{gate, install, outline, session};
@@ -73,7 +74,9 @@ struct Shared {
 struct Paused {
     at: Instant,
     agent: String,
+    /// Without its login, which is read from the vault again.
     goal: Goal,
+    login: Option<String>,
     pending: gate::Pending,
 }
 
@@ -153,8 +156,16 @@ impl Ext {
     fn quick(&self, bin: &Path, home: &Path, argv: &[&str]) -> anyhow::Result<Value> {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let env = self.env(home);
-        let call =
-            Call { bin, argv: &argv, env: &env, unset: session::unset(), cwd: home, timeout: QUICK, ahead: false };
+        let call = Call {
+            bin,
+            argv: &argv,
+            env: &env,
+            unset: session::unset(),
+            input: None,
+            cwd: home,
+            timeout: QUICK,
+            ahead: false,
+        };
         cli::envelope(&cli::run(&call, &|| false)?)
     }
 
@@ -244,6 +255,7 @@ struct Asked {
     agent: String,
     label: String,
     timeout: Duration,
+    login: Option<Login>,
 }
 
 fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
@@ -266,11 +278,81 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     drop(looks);
     let label = cli::label(&agent, job.params["doing"].as_str());
     let timeout = Duration::from_secs(job.params["timeout"].as_u64().unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT));
-    Ok(Asked { args, headed, agent, label, timeout })
+    Ok(Asked { args, headed, agent, label, timeout, login: None })
+}
+
+/// The saved login `label`, from the vault.
+fn saved(x: &Ext, label: &str) -> anyhow::Result<Login> {
+    let record = x.h.secret(&login::item(label)?).map_err(|_| {
+        anyhow::anyhow!("there's no saved login called {label}: ask your person to add it with `/desktop add {label}`")
+    })?;
+    Login::parse(label, &record)
 }
 
 /// One agent-desktop command in the shared session, as the agent's cursor: its envelope.
 fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Value> {
+    call_with(x, job, asked, args, None)
+}
+
+/// `call` with `input` on its stdin. With a login, nothing it answers has a hidden value, whatever a page shows.
+fn call_with(x: &Ext, job: &Job, asked: &Asked, args: &[String], input: Option<&str>) -> anyhow::Result<Value> {
+    let Some(login) = &asked.login else { return envelope(x, job, asked, args, input) };
+    match envelope(x, job, asked, args, input) {
+        Ok(mut env) => {
+            login.scrub(&mut env);
+            Ok(env)
+        }
+        Err(e) if e.is::<pointman_extension::Cancelled>() => Err(e),
+        Err(e) => bail!("{}", login.scrubbed(&format!("{e:#}"))),
+    }
+}
+
+/// Types the login's `name` into the field `at`, only while its page is on the login's site.
+fn fill(x: &Ext, job: &Job, asked: &Asked, at: &str, name: &str) -> anyhow::Result<Value> {
+    let login = asked.login.as_ref().context("no login was given")?;
+    let value = login
+        .value(name)
+        .with_context(|| format!("the login {} has no {name}: it has {}", login.label, login.tokens()))?;
+    // Safari may leave a field empty that isn't focused
+    let focused = call(x, job, asked, &["focus", at].map(String::from))?;
+    if focused["ok"] != true {
+        return Ok(focused);
+    }
+    let args = ["set-value", at, "--only-on", &login.site, "--stdin"].map(String::from);
+    call_with(x, job, asked, &args, Some(value))
+}
+
+/// A step with a login: its `{{NAME}}` is the whole text of a `set-value`, and nowhere else.
+fn step_fill(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<Option<Value>> {
+    let Some(login) = &asked.login else { return Ok(None) };
+    let [verb, at, text] = asked.args.as_slice() else {
+        if asked.args.iter().any(|a| a.contains("{{")) {
+            bail!("{LOGIN_STEP}");
+        }
+        return Ok(None);
+    };
+    if !asked.args.iter().any(|a| a.contains("{{")) {
+        return Ok(None);
+    }
+    let Some(name) = login::named(text).filter(|_| verb == "set-value" && at.starts_with('@')) else {
+        bail!("{LOGIN_STEP}");
+    };
+    if login.hidden(name) {
+        let states = call(x, job, asked, &["get", at, "--property", "states"].map(String::from))?;
+        if states["ok"] != true {
+            return Ok(Some(states));
+        }
+        let secure = states["data"]["value"].as_array().is_some_and(|s| s.iter().any(|s| s == "secure"));
+        if !secure {
+            bail!("nothing was typed: {name} is hidden, so it goes only into a password field, and {at} isn't one");
+        }
+    }
+    fill(x, job, asked, at, name).map(Some)
+}
+
+const LOGIN_STEP: &str = "with a login, {{NAME}} is all of the text in [\"set-value\", \"<ref>\", \"{{PASSWORD}}\"], and goes nowhere else: nothing was done";
+
+fn envelope(x: &Ext, job: &Job, asked: &Asked, args: &[String], input: Option<&str>) -> anyhow::Result<Value> {
     let bin = x.cli()?;
     let home = x.home()?;
     let mut tries = 0;
@@ -300,6 +382,7 @@ fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Va
             argv: &argv,
             env: &vars,
             unset: session::unset(),
+            input,
             cwd: &job.work,
             timeout: asked.timeout,
             ahead,
@@ -361,11 +444,15 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
     let mut asked = asked(x, job)?;
+    asked.login = job.params["login"].as_str().map(|l| saved(x, l)).transpose()?;
     let env = match newest_refs(x, job, &mut asked)? {
         Some(refused) => refused,
         None => {
             lock(&x.looks).acting(&asked.agent, &asked.args);
-            call_and_post(x, job, &asked)?.0
+            match step_fill(x, job, &asked)? {
+                Some(filled) => filled,
+                None => call_and_post(x, job, &asked)?.0,
+            }
         }
     };
     let mut text = outline::answer(&env, max);
@@ -493,6 +580,10 @@ impl operator::Desk for Hands<'_> {
         call(self.x, self.job, &self.asked, args)
     }
 
+    fn fill(&mut self, at: &str, name: &str) -> anyhow::Result<Value> {
+        fill(self.x, self.job, &self.asked, at, name)
+    }
+
     fn check(&self) -> anyhow::Result<()> {
         self.job.check()
     }
@@ -530,18 +621,24 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
         ),
     };
     let allow = gate::Allow::list(&p["allow"])?;
+    let label = match &paused {
+        Some(w) => w.login.as_deref(),
+        None => said("login"),
+    };
+    let login = label.map(|l| saved(x, l)).transpose()?;
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
     // started first, so it's warm by the time the window is read
     let check = || job.check();
     let mut mind = Claude::start(&operator::claude()?, &job.work, until, &check)?;
     let label = cli::label(&agent, Some(&goal));
-    let mut hands =
-        Hands { x, job, asked: Asked { args: Vec::new(), headed: false, agent: agent.clone(), label, timeout: QUICK } };
+    let asked =
+        Asked { args: Vec::new(), headed: false, agent: agent.clone(), label, timeout: QUICK, login: login.clone() };
+    let mut hands = Hands { x, job, asked };
     let (goal, yes) = match paused {
-        Some(w) => (Goal { max_steps, ..w.goal }, Some(w.pending)),
+        Some(w) => (Goal { max_steps, login, ..w.goal }, Some(w.pending)),
         None => {
             let window = operator::window(&mut hands, &app, said("window"))?;
-            (Goal { goal, app, window, allow, max_steps }, None)
+            (Goal { goal, app, window, allow, max_steps, login }, None)
         }
     };
     let report = operator::run(&mut hands, &mut mind, &goal, until, yes)?;
@@ -591,7 +688,9 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
                 let oldest = all.iter().min_by_key(|(_, w)| w.at).map(|(k, _)| k.clone());
                 oldest.and_then(|k| all.remove(&k));
             }
-            all.insert(id, Paused { at: Instant::now(), agent, goal, pending: *pending });
+            let login = goal.login.as_ref().map(|l| l.label.clone());
+            let goal = Goal { login: None, ..goal };
+            all.insert(id, Paused { at: Instant::now(), agent, goal, login, pending: *pending });
             text
         }
     };

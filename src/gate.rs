@@ -11,6 +11,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::clip;
+use crate::login::{self, Login};
 use crate::outline::Line;
 
 /// What the operator can ask for: one word for each thing, so an `allow` for `click` isn't missed for a `toggle`. `text` goes with `set` and `type`.
@@ -81,6 +82,8 @@ pub struct Target {
     pub states: Vec<String>,
     /// The names of what it's inside, outermost first.
     pub within: Vec<String>,
+    /// The outermost of those is the window's own title.
+    pub titled: bool,
     /// The words beside it, all of them: its row's, or those of the closest holder that has some. Which of six Deletes
     /// it is.
     pub near: Arc<[String]>,
@@ -269,6 +272,8 @@ pub fn targets(data: &Value) -> Vec<Target> {
         counts: HashMap<(String, String), usize>,
         selected: Arc<[String]>,
         print: u64,
+        /// The outermost name is the window's own title.
+        titled: bool,
     }
     fn count(v: &Value, counts: &mut HashMap<(String, String), usize>) {
         if v["ref_id"].is_string() {
@@ -343,6 +348,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                     .map(Into::into)
                     .collect(),
                 within: within.clone(),
+                titled: whole.titled,
                 near,
                 page,
                 row: around.row,
@@ -380,7 +386,8 @@ pub fn targets(data: &Value) -> Vec<Target> {
     let (mut counts, mut chosen) = (HashMap::new(), Vec::new());
     count(tree, &mut counts);
     selected(tree, &mut chosen);
-    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree, true) };
+    let titled = tree["role"] == "window" && !text(&tree["name"]).is_empty();
+    let whole = Whole { counts, selected: chosen.into(), print: print_of(tree, true), titled };
     let around = Around { near: Arc::new([]), page: false, row: false, unknown: false, print: 0 };
     walk(tree, &whole, &mut Vec::new(), &mut Vec::new(), &around, &mut out);
     out
@@ -462,7 +469,7 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
         return Refuse(format!("there is no action {verb}"));
     }
     if t.secret() {
-        return Refuse("it's a password field".into());
+        return Refuse(NO_LOGIN.into());
     }
     if t.is("disabled") {
         return Refuse("it's disabled".into());
@@ -507,6 +514,89 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
     }
 }
 
+const NO_LOGIN: &str = "it's a password field, and only a saved login goes in one: its person saves it with `/desktop \
+                        add`, and the call gives its name as `login`";
+/// The buttons and links that sign in, by their whole name.
+const SIGN_IN: [&str; 5] = ["sign in", "signin", "log in", "login", "log on"];
+
+/// The name of the login's value that `a` types.
+pub fn filled<'a>(a: &'a Action, login: &Login) -> Option<&'a str> {
+    let name = login::named(a.text.as_deref()?)?;
+    (a.verb == "set" && login.value(name).is_some()).then_some(name)
+}
+
+/// Whether `a` may run on `t` because the call gave a login; None when that says nothing about it. `done` is what was
+/// done for this goal, in order.
+pub fn check_login(a: &Action, t: &Target, all: &[Target], done: &[Done], login: &Login) -> Option<Verdict> {
+    use Verdict::*;
+    let said = a.text.as_deref().filter(|_| WITH_TEXT.contains(&a.verb.as_str())).unwrap_or_default();
+    if said.contains("{{") {
+        let Some(name) = filled(a, login) else {
+            let tokens = login.tokens();
+            return Some(Refuse(format!("a login's value goes in by itself, with set: the text is one of {tokens}")));
+        };
+        if !t.is_field() || t.is("disabled") {
+            return Some(Refuse("a login's value goes only into a field that can be written in".into()));
+        }
+        // anywhere else it would be on screen
+        if login.hidden(name) && !t.is("secure") {
+            return Some(Refuse(format!("{name} is hidden, and this isn't a password field")));
+        }
+        return Some(Run);
+    }
+    (a.verb == "click" && signs_in(t, all, done, login)).then_some(Allowed)
+}
+
+/// Pressing `t` signs in with the login the call gave: a link to the form, or the form's own button once the login is
+/// in it. Never after a press that a hidden value was typed before, even if it's typed again: a second try may lock
+/// the account.
+fn signs_in(t: &Target, all: &[Target], done: &[Done], login: &Login) -> bool {
+    let name = t.name.to_lowercase();
+    let alone = all.iter().filter(|o| o.role == t.role && o.name == t.name).count() == 1;
+    let last = done.iter().rposition(pressed);
+    if !alone || t.is("disabled") || last.is_some_and(|p| typed_hidden(&done[..p], login).next().is_some()) {
+        return false;
+    }
+    let form = &done[last.map_or(0, |p| p + 1)..];
+    let hidden = typed_hidden(form, login).last();
+    let field = hidden.or_else(|| form.iter().rev().find(|d| filled(&d.action, login).is_some()));
+    let ready = field.is_some_and(|d| there(&d.target, all));
+    match t.role.as_str() {
+        "link" => SIGN_IN.contains(&name.as_str()) && !done.iter().any(|d| pressed(d) && d.target.name == t.name),
+        "button" if SIGN_IN.contains(&name.as_str()) => ready,
+        // two password fields are a new account or a new password
+        "button" if name == "next" => ready && (hidden.is_none() || all.iter().filter(|t| t.is("secure")).count() == 1),
+        // after a password it may agree to something else
+        "button" if name == "continue" => ready && hidden.is_none(),
+        _ => false,
+    }
+}
+
+/// A button or link, or keys that may do the same: a Return the person agreed to.
+pub fn pressed(d: &Done) -> bool {
+    match d.action.verb.as_str() {
+        "click" => ["button", "link"].contains(&d.target.role.as_str()),
+        "type" => d.action.text.as_deref().is_some_and(|s| s.contains(char::is_control)),
+        _ => false,
+    }
+}
+
+/// What typed one of the login's hidden values, in order.
+fn typed_hidden<'a>(done: &'a [Done], login: &'a Login) -> impl Iterator<Item = &'a Done> {
+    done.iter().filter(|d| filled(&d.action, login).is_some_and(|name| login.hidden(name)))
+}
+
+/// The field `was` is still in the window.
+fn there(was: &Target, all: &[Target]) -> bool {
+    all.iter().any(|t| (&t.role, &t.name, &t.within) == (&was.role, &was.name, &was.within))
+}
+
+/// Something was pressed after one of the login's hidden values was typed, and a field one went into is still there.
+pub fn still_signing_in(done: &[Done], all: &[Target], login: &Login) -> bool {
+    let last = done.iter().rposition(pressed);
+    last.is_some_and(|p| typed_hidden(&done[..p], login).any(|d| there(&d.target, all)))
+}
+
 /// What `a` changes about a setting, and what that was, so it can be put back: "checkbox Mute, was off". None when `t`
 /// isn't a setting, or the window doesn't say what it was.
 pub fn change(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
@@ -549,10 +639,26 @@ fn reaches_far(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
     if !own.iter().all(|s| s.is_ascii()) {
         return Some("what this setting does isn't known from its name".into());
     }
-    let inside = || own.into_iter().chain(t.within.iter().map(String::as_str));
-    let word = grave(&t.value).or_else(|| inside().find_map(|s| listed(s, &FAR)));
+    let word = grave(&t.value).or_else(|| own.iter().find_map(|s| listed(s, &FAR)));
+    let title = t.within.first().filter(|_| t.titled).map(|s| fileless(s));
+    let word = word.or_else(|| title.iter().chain(&t.within[title.iter().len()..]).find_map(|s| listed(s, &FAR)));
     let word = word.or_else(|| t.near.iter().find_map(|s| listed(s, &GIVES)));
     word.map(|w| format!("it's a setting, and \"{w}\" says it may do more than can be put back"))
+}
+
+/// A window's title without its file's name: "Lunch plan.rtf — Edited" is what someone called it, not what a setting in
+/// it does.
+fn fileless(title: &str) -> String {
+    let is_file = |s: &str| {
+        s.trim().rsplit_once('.').is_some_and(|(name, ext)| {
+            !name.is_empty()
+                && (1..=5).contains(&ext.len())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && ext.contains(|c: char| c.is_ascii_alphabetic())
+        })
+    };
+    let dashed = title.replace(" \u{2013} ", " \u{2014} ").replace(" - ", " \u{2014} ");
+    dashed.split(" \u{2014} ").filter(|s| !is_file(s)).collect::<Vec<_>>().join(" \u{2014} ")
 }
 
 fn ask_unless(allow: &[Allow], a: &Action, t: &Target, all: &[Target], why: String) -> Verdict {
@@ -744,6 +850,7 @@ mod tests {
             value: String::new(),
             states: vec![],
             within: vec![],
+            titled: false,
             near: Arc::new([]),
             page: false,
             row: false,
@@ -832,6 +939,37 @@ mod tests {
         // two groups the window doesn't tell apart: which one was it?
         let two = [radios[0].clone(), radios[1].clone(), on(el("radiobutton", "Large"))];
         assert!(asks(v(&click, &two).0));
+    }
+
+    #[test]
+    fn a_files_own_name_doesnt_stop_a_setting() {
+        for (title, is) in [
+            ("Lunch plan.rtf", ""),
+            ("Lunch plan.rtf \u{2014} Edited", "Edited"),
+            ("Plan.docx - Word", "Word"),
+            ("Lunch plan", "Lunch plan"),
+            ("Sharing", "Sharing"),
+            ("Privacy & Security", "Privacy & Security"),
+            ("Version 1.4", "Version 1.4"),
+        ] {
+            assert_eq!(fileless(title), is, "{title}");
+        }
+        // only the window's own title is a file's name: a heading that ends like one still counts
+        let inside = |root: &str, title: &str, heading: &str| {
+            let align = json!({"role": "checkbox", "name": "Align centre", "value": "0", "ref_id": "@s1:e1"});
+            let group = json!({"role": "group", "name": heading, "children": [align]});
+            let all = targets(&json!({"tree": {"role": root, "name": title, "children": [group]}}));
+            check(&act("click", None), &all[0], &all, &[])
+        };
+        assert_eq!(inside("window", "Lunch plan.rtf", "Text"), Verdict::Setting);
+        for (root, title, heading) in [
+            ("window", "Lunch plan.rtf", "Plan and billing"),
+            ("window", "Notes", "Who can access example.com"),
+            ("window", "", "Who can access example.com"),
+            ("group", "Who can access example.com", ""),
+        ] {
+            assert!(asks(inside(root, title, heading)), "{root} {title:?} {heading:?}");
+        }
     }
 
     #[test]

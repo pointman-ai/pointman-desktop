@@ -26,7 +26,8 @@ fn the_manifest_keeps_to_cores_limits() {
         assert!(m["commands"].as_array().unwrap().iter().any(|c| c["kind"] == t["command"]), "{t:?}");
         assert_eq!(t["returns"].as_str(), Some("result"), "a step is answered in the same call");
     }
-    assert!(m["permissions"].get("secrets").is_none(), "it opens no vault item");
+    let secrets = m["permissions"]["secrets"].as_array().unwrap();
+    assert_eq!(secrets, &["desktop.*".into()], "it opens no other vault item");
     let skill = m["behavior"]["skill"].as_str().unwrap();
     let guidance = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/", "SKILLS.md")).unwrap();
     assert_eq!(skill, "SKILLS.md");

@@ -1,7 +1,7 @@
 //! One agent-desktop call: its argv from what an agent asked, run with a deadline and cancellable, and its answer
 //! (one JSON envelope on stdout: `{ok, command, data | error}`) read back.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -24,6 +24,8 @@ pub struct Call<'a> {
     pub env: &'a [(String, String)],
     /// Taken out of the node's environment for this call.
     pub unset: &'a [&'a str],
+    /// Written to its stdin, which closes then: a password, which never goes in `argv`.
+    pub input: Option<&'a str>,
     pub cwd: &'a Path,
     pub timeout: Duration,
     /// Its output closes with its answer, and it goes on for a moment after: that's not waited for.
@@ -43,7 +45,8 @@ pub struct Ran {
 /// ended: a process it left behind holding the pipes (wl-copy, owning a Wayland clipboard it set) isn't waited for.
 pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
     let mut cmd = Command::new(call.bin);
-    cmd.args(call.argv).current_dir(call.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let stdin = if call.input.is_some() { Stdio::piped() } else { Stdio::null() };
+    cmd.args(call.argv).current_dir(call.cwd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     // a scope from the node's own environment would send every call into someone else's session
     for name in ["AGENT_DESKTOP_SESSION", "AGENT_DESKTOP_AGENT_ID", "AGENT_DESKTOP_HOME"] {
         cmd.env_remove(name);
@@ -55,6 +58,10 @@ pub fn run(call: &Call, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Ran> {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().with_context(|| format!("starting {}", call.bin.display()))?;
+    if let (Some(text), Some(mut stdin)) = (call.input, child.stdin.take()) {
+        // one that ends without reading it has its own answer
+        let _ = stdin.write_all(text.as_bytes());
+    }
     let out = Pipe::read(child.stdout.take().context("its stdout")?, STDOUT_MAX);
     let err = Pipe::read(child.stderr.take().context("its stderr")?, STDERR_MAX);
     let started = Instant::now();
@@ -384,6 +391,7 @@ mod tests {
             argv: &argv,
             env: &[],
             unset: &[],
+            input: None,
             cwd: Path::new("/"),
             timeout: Duration::from_secs(10),
             ahead: false,
@@ -402,6 +410,7 @@ mod tests {
             argv: &argv,
             env: &[],
             unset: &[],
+            input: None,
             cwd: Path::new("/"),
             timeout: Duration::from_secs(10),
             ahead,
