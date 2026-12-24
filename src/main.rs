@@ -552,6 +552,11 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
         .collect();
     let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     let mut out = json!({"machine": x.h.machine(), "seconds": seconds, "cost_usd": mind.cost(), "steps": steps});
+    let mut changed = String::new();
+    if !report.changed.is_empty() {
+        out["changed"] = json!(report.changed);
+        changed = format!("\nSettings changed (tell your person): {}", report.changed.join("; "));
+    }
     let text = match report.end {
         End::Done { summary, proof } => {
             out["state"] = "done".into();
@@ -590,7 +595,7 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             text
         }
     };
-    out["text"] = json!(format!("{text}\n{} steps, {seconds} s.", steps.len()));
+    out["text"] = json!(format!("{text}{changed}\n{} steps, {seconds} s.", steps.len()));
     Ok(out)
 }
 

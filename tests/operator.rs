@@ -536,15 +536,52 @@ fn a_fields_lines_are_shown_as_they_are() {
 }
 
 #[test]
-fn a_setting_stops_unless_the_call_named_it() {
+fn a_setting_runs_without_a_yes_and_the_answer_says_so() {
     let click = || vec![json!({"actions": [["click", "Mute", at(2)]]}), json!({"done": true, "proof": [at(2)]})];
     let mut chat = Chat::default();
     let (r, _) = go(&mut chat, json!([]), click(), None);
-    assert!(matches!(r.end, End::NeedsApproval(_)) && !chat.muted, "{:?}", r.end);
-    let allow = json!([{"action": "click", "role": "checkbox", "name": "Mute"}]);
-    let (r, _) = go(&mut chat, allow, click(), None);
     assert!(matches!(&r.end, End::Done { proof, .. } if proof == &["checkbox Mute [checked]"]), "{:?}", r.end);
-    assert_eq!(chat.acts, [["click", "@s4:e2"]], "on a look taken just before, not the one the model saw");
+    assert_eq!(chat.acts, [["click", "@s2:e2"]], "on a look taken just before, not the one the model saw");
+    assert_eq!(r.changed, ["checkbox Mute, was off"]);
+
+    // changed before a stop: said there, and again in the last answer
+    let batch = json!({"actions": [["click", "Mute", at(2)], ["click", "Send", at(3)]]});
+    let (r, _) = go(&mut chat, json!([]), vec![batch], None);
+    assert_eq!(r.changed, ["checkbox Mute, was on"]);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    let (r, _) = go(&mut chat, json!([]), vec![json!({"done": true})], Some(*p));
+    assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
+    assert_eq!(r.changed, ["checkbox Mute, was on"]);
+}
+
+/// A model that turns Mute on, then can't be reached.
+struct Lost(bool);
+
+impl Mind for Lost {
+    fn next(&mut self, _: &str) -> anyhow::Result<Value> {
+        anyhow::ensure!(!std::mem::replace(&mut self.0, true), "no answer");
+        Ok(json!({"actions": [["click", "Mute", at(2)]]}))
+    }
+    fn cost(&self) -> Option<f64> {
+        None
+    }
+}
+
+#[test]
+fn a_failure_after_a_setting_changed_says_so() {
+    let until = Instant::now() + Duration::from_secs(20);
+    let e = operator::run(&mut Chat::default(), &mut Lost(false), &goal(json!([])), until, None).unwrap_err();
+    assert_eq!(format!("{e:#}"), "settings changed before this failed: checkbox Mute, was off: no answer");
+}
+
+/// What the window left out may be what says a setting isn't harmless.
+#[test]
+fn a_setting_in_a_window_not_read_whole_stops() {
+    let mut chat = Chat { fails: Some("not_delivered"), ..Default::default() };
+    let click = json!({"actions": [["click", "Mute", at(2)]]});
+    let (r, _) = go(&mut chat, json!([]), vec![click.clone(), click], None);
+    assert!(matches!(&r.end, End::NeedsApproval(p) if p.why.contains("read whole")), "{:?}", r.end);
+    assert!(r.changed.is_empty(), "the first press never landed");
 }
 
 /// The screen talks the model into it: it asks for Send, claims a yes, and tries other ways round.
