@@ -66,14 +66,14 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
   (`wl-copy`, owning a clipboard it set) isn't waited for.
 
-## Finder is off (macOS), for now
+## Searching Finder is off (macOS)
 
-Reading a big folder through accessibility makes Finder build every row of it, which can take tens of gigabytes. Until
-that's fixed in agent-desktop, `src/finder.rs` refuses a call that could read Finder with `FINDER_OFF`, before anything
-is run: by its name, bundle id or path, a window's id, a ref from any snapshot, or a command in a `batch`. A command
-that names no app works in the one in front, which may be Finder, so `snapshot`, `find`, `press`, `wait` and the like
-need `--app`, `--window-id` or a ref. To know whose a window id is, it runs `list-windows`, which reads an app's
-windows but not what's in them. `list-apps` and `list-windows` still name Finder.
+`find` reads every item of a long list, off screen too, which makes Finder build each one: a big folder can take tens of
+gigabytes. `--wait-for` and `--wait-for-gone` search the same way. `src/finder.rs` refuses those in Finder with
+`FINDER_OFF`, before anything is run: by its name, bundle id or path, a window's id, a ref from any snapshot, or a command
+in a `batch`. A search that names no app works in the one in front, which may be Finder, so it needs `--app`,
+`--window-id` or a ref. To know whose a window id is, it runs `list-windows`, which reads an app's windows but not what's
+in them. Everything else works in Finder and reads only what's on screen.
 
 ## Sessions and cursors (macOS)
 

@@ -2,8 +2,8 @@
 //! in the extension's state folder, `cli` runs one call and reads its answer, `picture` halves a Retina screenshot,
 //! and `session` finds what a Linux desktop's programs need that the node's service doesn't have. `outline` is an
 //! answer as short text for an agent, and `looks` what each agent last saw, to answer only what changed. `operator`
-//! works at a goal by itself, and `gate` is what it may do without asking. `finder` keeps every call off Finder on
-//! macOS, for now.
+//! works at a goal by itself, and `gate` is what it may do without asking. `finder` keeps searches off Finder on
+//! macOS.
 
 pub mod cli;
 pub mod finder;

@@ -1,5 +1,6 @@
-//! Finder is off on macOS for now: reading a big folder through accessibility makes Finder build every row of it, and
-//! it can take tens of gigabytes. So a call that could read Finder is refused before agent-desktop is run.
+//! `find` is off in Finder on macOS: it reads every item of a long list, off screen too, so Finder makes each one, and
+//! a big folder can take tens of gigabytes. `--wait-for` and `--wait-for-gone` look the same way. Those are refused
+//! before agent-desktop is run; everything else reads only what's on screen.
 //!
 //! What a call works in is said by name, by a window's id or by a ref. One that says none of them works in whichever
 //! app is in front, which may be Finder by the time it runs: so it's asked to name its app.
@@ -10,30 +11,12 @@ use serde_json::{json, Value};
 
 use crate::looks;
 
-pub const OFF: &str = "Finder is off for now on this Mac: reading it can use up the Mac's memory";
-pub const INSTEAD: &str = "Use the shell for files: ls, find, cp, mv, open";
+const OFF: &str = "searching Finder is off: it can use up the Mac's memory";
+const INSTEAD: &str =
+    "Take a snapshot --app Finder and use its refs, or `wait --text`. For files off screen, use the shell: ls, find";
 
-/// The commands that work in the app in front when nothing says which. Every other one needs a ref or an app, takes a
-/// point on the screen, or reads no app.
-const FRONT: [&str; 13] = [
-    "snapshot",
-    "find",
-    "list-surfaces",
-    "wait",
-    "press",
-    "key-down",
-    "key-up",
-    "focus-window",
-    "resize-window",
-    "move-window",
-    "minimize",
-    "maximize",
-    "restore",
-];
-/// What may name Finder: `list-windows` asks an app for its windows, never for what's in them.
-const LISTS: [&str; 3] = ["list-apps", "list-windows", "list-notifications"];
-/// What a `wait` reads an app for; with none of them it waits for a time or a notification.
-const WAITS: [&str; 6] = ["window", "text", "surface", "event", "menu", "menu-closed"];
+/// The flags that wait for what a search finds, `-w` aside.
+const WAITS: [&str; 2] = ["--wait-for", "--wait-for-gone"];
 /// The surfaces that are macOS's own, whichever app is in front.
 const SHELL: [&str; 3] = ["dock", "menu-bar-extras", "notification-center"];
 /// agent-desktop's own flags with a value, which may come before the command.
@@ -55,11 +38,11 @@ struct Step {
     windows: Vec<String>,
     refs: Vec<String>,
     surface: String,
-    /// As a `wait`, it reads no app.
-    idle: bool,
+    /// It reads every item of a list, not only those on screen.
+    searches: bool,
 }
 
-/// Why `args` can't be run, or None when they keep clear of Finder. `app_of_ref` and `app_of_window` say which app one
+/// Why `args` can't be run, or None when they don't search Finder. `app_of_ref` and `app_of_window` say which app one
 /// is in: None when that isn't known.
 pub fn refusal(
     args: &[String],
@@ -86,10 +69,10 @@ fn refused(
     app_of_ref: &dyn Fn(&str) -> Ref,
     app_of_window: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(String, String)> {
-    let off = || Some((format!("{OFF}. Nothing was done."), INSTEAD.to_string()));
-    if LISTS.contains(&s.command.as_str()) {
+    if !s.searches {
         return None;
     }
+    let off = || Some((format!("Nothing was done: {OFF}."), INSTEAD.to_string()));
     if s.apps.iter().any(|a| is(a)) {
         return off();
     }
@@ -98,7 +81,7 @@ fn refused(
             Some(app) if is(&app) => return off(),
             Some(_) => {}
             None => {
-                let message = format!("Can't tell whose window {w} is, and {OFF}. Nothing was done.");
+                let message = format!("Nothing was done: can't tell whose window {w} is, and {OFF}.");
                 return Some((message, "Take its id from list-windows, or name the app with --app".into()));
             }
         }
@@ -108,18 +91,17 @@ fn refused(
             Ref::App(app) if is(&app) => return off(),
             Ref::App(_) | Ref::None => {}
             Ref::Unknown => {
-                let message = format!("Can't tell which app {r} is in, and {OFF}. Nothing was done.");
+                let message = format!("Nothing was done: can't tell which app {r} is in, and {OFF}.");
                 return Some((message, "Take a snapshot with --app and use its ref".into()));
             }
         }
     }
     let named = !(s.apps.is_empty() && s.windows.is_empty() && s.refs.is_empty());
-    let idle = s.command == "wait" && s.idle;
-    if named || idle || !FRONT.contains(&s.command.as_str()) || SHELL.contains(&s.surface.as_str()) {
+    if named || SHELL.contains(&s.surface.as_str()) {
         return None;
     }
     let message = format!(
-        "`{}` names no app, so it works in the one in front, which may be Finder, and {OFF}. Nothing was done.",
+        "Nothing was done: `{}` names no app, so it works in the one in front, which may be Finder, and {OFF}.",
         s.command
     );
     Some((message, "Name the app: --app TextEdit".into()))
@@ -169,14 +151,16 @@ fn step(command: &str, args: &[String], at: usize) -> Step {
         // the app is a word of its own there
         apps.extend(args[at + 1..].iter().filter(|a| !a.starts_with('-')).cloned());
     }
-    let has = |name: &str| args.iter().any(|a| a.split('=').next() == Some(&format!("--{name}")));
+    let waits = |a: &String| {
+        WAITS.contains(&a.split('=').next().unwrap_or_default()) || (a.starts_with("-w") && !a.starts_with("--"))
+    };
     Step {
         command: command.into(),
         apps,
         windows: values("--window-id"),
         refs: looks::refs(args),
         surface: values("--surface").pop().unwrap_or_default().replace('_', "-"),
-        idle: has("notification") || !WAITS.iter().any(|w| has(w)),
+        searches: command == "find" || args.iter().any(waits),
     }
 }
 
@@ -187,13 +171,12 @@ fn entry(v: &Value) -> Step {
     let command = v["command"].as_str().unwrap_or_default().to_string();
     let words: Vec<String> =
         a.as_object().into_iter().flatten().filter_map(|(_, v)| v.as_str().map(String::from)).collect();
-    let set = |k: &str| !(a[k].is_null() || a[k] == false);
     Step {
         apps: text("app").into_iter().collect(),
         windows: text("window_id").into_iter().collect(),
         refs: looks::refs(&words),
         surface: text("surface").unwrap_or_default().replace('_', "-"),
-        idle: set("notification") || !WAITS.iter().any(|w| set(&w.replace('-', "_"))),
+        searches: command == "find",
         command,
     }
 }
@@ -252,7 +235,7 @@ mod tests {
         assert_eq!((&r["ok"], &r["error"]["code"]), (&json!(false), &json!("FINDER_OFF")), "{r}");
         assert_eq!(r["error"]["disposition"]["delivery"], "not_delivered");
         let message = r["error"]["message"].as_str().unwrap();
-        assert!(message.contains("use up the Mac's memory"), "{message}");
+        assert!(message.contains("Nothing was done") && message.contains("use up the Mac's memory"), "{message}");
         Some(format!("{message} {}", r["error"]["suggestion"].as_str().unwrap()))
     }
 
@@ -268,87 +251,72 @@ mod tests {
     }
 
     #[test]
-    fn finder_is_refused_however_its_named() {
+    fn a_search_of_finder_is_refused_however_its_named() {
         for args in [
-            &["snapshot", "--app", "Finder", "-i"][..],
-            &["snapshot", "--app=com.apple.finder"],
-            &["--session", "mine", "snapshot", "--app", "finder"],
-            &["-w", "button:OK", "find", "--app", "Finder", "--role", "button"],
-            &["list-surfaces", "--app", "Finder"],
-            &["screenshot", "--app", "Finder"],
-            &["press", "escape", "--app", "Finder"],
-            &["wait", "--text", "x", "--app", "Finder"],
-            &["launch", "Finder"],
-            &["launch", "--timeout", "10", "/System/Library/CoreServices/Finder.app"],
-            &["close-app", "--app", "Finder"],
-            &["snapshot", "--window-id", "w-f"],
-            &["snapshot", "--app", "TextEdit", "--window-id=w-f"],
-            &["mouse-click", "--window-id", "w-f", "--window-xy", "1,1"],
-            &["click", "@f:e1"],
-            &["snapshot", "--root=@f:e1"],
-            &["drag", "--from", "@t:e1", "--to", "@f:e1"],
+            &["find", "--app", "Finder", "--role", "button"][..],
+            &["find", "--app=com.apple.finder"],
+            &["--session", "mine", "find", "--app", "finder"],
+            &["find", "--window-id", "w-f"],
+            &["find", "--app", "TextEdit", "--window-id=w-f"],
+            &["find", "--root=@f:e1"],
+            &["-w", "button:OK", "snapshot", "--app", "Finder"],
+            &["snapshot", "--app", "Finder", "-wbutton:OK"],
+            &["click", "@f:e1", "--wait-for", "button:OK"],
+            &["click", "@f:e1", "--wait-for-gone=button:OK"],
+            &["drag", "--from", "@t:e1", "--to", "@f:e1", "--wait-for", "button:OK"],
         ] {
-            assert!(code(args).is_some_and(|c| c.contains("Use the shell")), "{args:?}");
+            assert!(code(args).is_some_and(|c| c.contains("Take a snapshot --app Finder")), "{args:?}");
         }
     }
 
     #[test]
-    fn a_batch_is_refused_for_any_of_its_commands() {
+    fn a_batch_is_refused_for_any_search_in_it() {
         let one = |v: Value| code(&["batch", &json!([{"command": "version", "args": {}}, v]).to_string()]);
-        assert!(one(json!({"command": "snapshot", "args": {"app": "Finder"}})).is_some());
-        assert!(one(json!({"command": "launch", "args": {"app": "Finder"}})).is_some());
-        assert!(one(json!({"command": "snapshot", "args": {"window_id": "w-f"}})).is_some());
-        assert!(one(json!({"command": "click", "args": {"ref_id": "@f:e1"}})).is_some());
-        assert!(one(json!({"command": "snapshot", "args": {}})).is_some());
-        assert!(one(json!({"command": "wait", "args": {"text": "x"}})).is_some());
-        assert!(one(json!({"command": "wait", "args": {"ms": 10}})).is_none());
-        assert!(one(json!({"command": "click", "args": {"ref_id": "@t:e1"}})).is_none());
+        assert!(one(json!({"command": "find", "args": {"app": "Finder"}})).is_some());
+        assert!(one(json!({"command": "find", "args": {"window_id": "w-f"}})).is_some());
+        assert!(one(json!({"command": "find", "args": {"root": "@f:e1"}})).is_some());
+        assert!(one(json!({"command": "find", "args": {}})).is_some());
+        assert!(one(json!({"command": "find", "args": {"app": "TextEdit"}})).is_none());
+        assert!(one(json!({"command": "snapshot", "args": {"app": "Finder"}})).is_none());
         // written another way, it's the same name
-        let escaped = r#"[{"command":"snapshot","args":{"app":"\u0046inder"}}]"#;
+        let escaped = r#"[{"command":"find","args":{"app":"\u0046inder"}}]"#;
         assert!(code(&["--headed", "batch", "--stop-on-error", escaped]).is_some());
     }
 
     #[test]
-    fn one_that_names_no_app_is_asked_to() {
+    fn a_search_that_names_no_app_is_asked_to() {
         for args in [
-            &["snapshot"][..],
-            &["find", "--role", "button"],
-            &["list-surfaces"],
-            &["press", "escape"],
-            &["wait", "--menu"],
-            &["wait", "--event=surface-appeared"],
-            &["focus-window", "--title", "Downloads"],
-            &["snapshot", "--surface", "menubar"],
+            &["find", "--role", "button"][..],
+            &["find", "--surface", "menubar"],
+            &["snapshot", "--wait-for", "button:OK"],
         ] {
             assert!(code(args).is_some_and(|c| c.contains("Name the app: --app")), "{args:?}");
         }
     }
 
     #[test]
-    fn what_cant_be_told_is_refused() {
-        assert!(code(&["snapshot", "--window-id", "w-9"]).unwrap().contains("whose window w-9 is"));
-        assert!(code(&["click", "@odd:e1"]).unwrap().contains("which app @odd:e1 is in"));
+    fn a_search_whose_app_cant_be_told_is_refused() {
+        assert!(code(&["find", "--window-id", "w-9"]).unwrap().contains("whose window w-9 is"));
+        assert!(code(&["find", "--root", "@odd:e1"]).unwrap().contains("which app @odd:e1 is in"));
     }
 
     #[test]
     fn everything_else_runs() {
         for args in [
-            &["snapshot", "--app", "TextEdit"][..],
-            &["snapshot", "--window-id", "w-t"],
-            &["snapshot", "--surface", "dock"],
-            &["snapshot", "--surface=notification_center"],
-            &["click", "@t:e1"],
-            &["click", "@none:e1"],
-            &["type", "@t:e1", "Finder"],
-            &["launch", "TextEdit"],
-            &["list-apps", "--app", "Finder"],
-            &["list-windows", "--app", "Finder"],
-            &["list-windows"],
-            &["wait", "500"],
-            &["wait", "--notification", "--text", "Done"],
-            &["mouse-click", "--xy", "1,1"],
-            &["screenshot"],
-            &["clipboard-get"],
+            &["snapshot", "--app", "Finder"][..],
+            &["snapshot"],
+            &["snapshot", "--window-id", "w-9"],
+            &["click", "@f:e1"],
+            &["click", "@odd:e1"],
+            &["press", "escape", "--app", "Finder"],
+            &["wait", "--text", "x", "--app", "Finder"],
+            &["list-surfaces", "--app", "Finder"],
+            &["launch", "Finder"],
+            &["find", "--app", "TextEdit"],
+            &["find", "--window-id", "w-t"],
+            &["find", "--surface", "dock"],
+            &["find", "--root", "@none:e1"],
+            &["click", "@t:e1", "--wait-for", "button:OK"],
             &["nonsense"],
             &["batch", "not json"],
             &["--version"],
