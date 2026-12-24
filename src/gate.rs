@@ -31,6 +31,23 @@ const GRAVE: [&str; 95] = [
     "enviar", "eliminar", "borrar", "comprar", "pagar", "envoyer", "supprimer", "effacer", "acheter", "payer", "senden",
     "kaufen", "bezahlen",
 ];
+/// Words that mean a setting may do more than set: show something to others, give access, spend, or cut this machine
+/// off. In its name, its choice, what it's set to, or what it's inside, it stops for a yes, unless `allow` names it.
+#[rustfmt::skip]
+const FAR: [&str; 64] = [
+    "sharing", "shared", "public", "publicly", "everyone", "everybody", "anyone", "anybody", "who", "visible",
+    "visibility", "audience", "access", "accessibility", "permission", "privacy", "security", "password", "passcode",
+    "admin", "administrator", "owner", "remote", "firewall", "filevault", "encryption", "recording", "monitoring",
+    "camera", "microphone", "location", "automation", "terms", "consent", "subscription", "membership", "plan",
+    "billing", "payment", "price", "donation", "wifi", "wi", "bluetooth", "network", "vpn", "airplane",
+    // a state that does it, as a choice
+    "published", "live", "online", "sent", "paid", "deleted", "removed", "approved", "accepted", "cancelled", "canceled",
+    "archived", "closed", "blocked",
+    // a menu that does its choice at once
+    "action", "choose", "move",
+];
+/// In the words beside a setting, these say it gives access: "Allow the applications below to control your computer".
+const GIVES: [&str; 6] = ["allow", "allowed", "access", "permission", "grant", "authorize"];
 /// Buttons and links that only look around, by their whole name.
 #[rustfmt::skip]
 const HARMLESS: [&str; 21] = [
@@ -429,6 +446,8 @@ pub enum Verdict {
     Run,
     /// Runs because the call allowed it, on the only element here it can mean.
     Allowed,
+    /// Runs because it's a setting that can be put back: the answer says it was changed.
+    Setting,
     /// Stops for a yes, and why.
     Ask(String),
     /// Never done here, yes or no, and why.
@@ -479,7 +498,61 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
     if place || (only_looks && role == "link") {
         return Run;
     }
-    ask_unless(allow, a, t, all, "it may change something".into())
+    match ask_unless(allow, a, t, all, "it may change something".into()) {
+        Ask(_) if change(a, t, all).is_some() => match reaches_far(a, t, all) {
+            None => Setting,
+            Some(why) => Ask(why),
+        },
+        v => v,
+    }
+}
+
+/// What `a` changes about a setting, and what that was, so it can be put back: "checkbox Mute, was off". None when `t`
+/// isn't a setting, or the window doesn't say what it was.
+pub fn change(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
+    let role = t.role.as_str();
+    let on = t.is("checked");
+    let row = if t.row { format!(" ({})", shortened(&t.near.join(", "))) } else { String::new() };
+    let what = format!("{role} {}{row}", shortened(&t.name));
+    match (a.verb.as_str(), role) {
+        ("click", "checkbox" | "switch") if on => Some(format!("{what}, was on")),
+        ("click", "checkbox" | "switch") if is_off(t) => Some(format!("{what}, was off")),
+        // pressing it again doesn't turn it off: what puts it back is the one that was on
+        ("click", "radiobutton") if !on => {
+            let mut others = all.iter().filter(|o| o.role == role && o.is("checked") && o.within == t.within);
+            let was = others.next().filter(|o| others.next().is_none() && !o.name.is_empty())?;
+            Some(format!("{what}, was {}", shortened(&was.name)))
+        }
+        ("select" | "set", "combobox" | "popupbutton") | ("set", "slider" | "incrementor")
+            if !t.value.is_empty() && t.value != t.name =>
+        {
+            let to = shortened(a.text.as_deref()?);
+            Some(format!("{what} set to {to}, was {}", shortened(&t.value)))
+        }
+        _ => None,
+    }
+}
+
+/// It says it's off. On a Mac that's its value: one that couldn't be read has none.
+fn is_off(t: &Target) -> bool {
+    let off = ["0", "false", "no", "off", "unchecked"].contains(&t.value.trim().to_lowercase().as_str());
+    !t.is("indeterminate") && (off || (cfg!(target_os = "linux") && t.value.is_empty()))
+}
+
+/// Why a setting stops all the same: it may do more than can be put back, or nothing says that it doesn't.
+fn reaches_far(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
+    if t.only(all, Target::same).is_none() {
+        return Some("the window doesn't tell this setting from others like it".into());
+    }
+    let own = [t.name.as_str(), a.text.as_deref().unwrap_or_default(), t.value.as_str()];
+    // the words are English ones
+    if !own.iter().all(|s| s.is_ascii()) {
+        return Some("what this setting does isn't known from its name".into());
+    }
+    let inside = || own.into_iter().chain(t.within.iter().map(String::as_str));
+    let word = grave(&t.value).or_else(|| inside().find_map(|s| listed(s, &FAR)));
+    let word = word.or_else(|| t.near.iter().find_map(|s| listed(s, &GIVES)));
+    word.map(|w| format!("it's a setting, and \"{w}\" says it may do more than can be put back"))
 }
 
 fn ask_unless(allow: &[Allow], a: &Action, t: &Target, all: &[Target], why: String) -> Verdict {
@@ -497,6 +570,11 @@ fn ask_unless(allow: &[Allow], a: &Action, t: &Target, all: &[Target], why: Stri
 
 /// The first word of `name` that stops for a yes each time: "Sign out", "SIGN_OUT" and "SignOut" alike.
 fn grave(name: &str) -> Option<String> {
+    listed(name, &GRAVE)
+}
+
+/// The first word of `name` that's in `list`.
+fn listed(name: &str, list: &[&str]) -> Option<String> {
     let mut split = String::new();
     let mut small = false;
     for c in name.chars() {
@@ -506,7 +584,7 @@ fn grave(name: &str) -> Option<String> {
         small = c.is_lowercase();
         split.push(c);
     }
-    let listed = |w: &&str| GRAVE.iter().any(|g| w == g || w.strip_suffix('s') == Some(g));
+    let listed = |w: &&str| list.iter().any(|g| w == g || w.strip_suffix('s') == Some(g));
     let first = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphabetic()).find(listed).map(String::from);
     first(&split).or_else(|| first(name))
 }
@@ -545,6 +623,16 @@ pub struct Done {
     pub was: Vec<Line>,
     /// False when agent-desktop couldn't say whether the app got it.
     pub sure: bool,
+    /// The setting it changed, and what that was (`change`).
+    pub setting: Option<String>,
+}
+
+impl Done {
+    /// For the answer: what was changed, and whether that's certain.
+    pub fn changed(&self) -> Option<String> {
+        let s = self.setting.clone()?;
+        Some(if self.sure { s } else { format!("{s} (it may not have changed)") })
+    }
 }
 
 /// How often it was done, to follow a name: "was already pressed once", "may already have been pressed".
@@ -712,26 +800,105 @@ mod tests {
         for (role, name) in [("button", ""), ("button", "Frobnicate"), ("menuitem", "Export"), ("link", "Löschen")] {
             assert!(asks(verdict("click", &el(role, name), &[])), "{role} {name}");
         }
-        assert!(asks(verdict("click", &el("checkbox", "File Sharing"), &[])), "a setting");
-        assert!(asks(verdict("select", &el("combobox", "Theme"), &[])));
-        assert!(asks(verdict("set", &el("slider", "Volume"), &[])));
+        for (verb, role) in [("click", "checkbox"), ("click", "radiobutton"), ("select", "combobox"), ("set", "slider")]
+        {
+            let t = Target { states: vec!["indeterminate".into()], ..el(role, "Theme") };
+            let v = check(&act(verb, Some("Dark")), &t, std::slice::from_ref(&t), &[]);
+            assert!(asks(v), "a {role} that doesn't say what it was can't be put back");
+        }
+    }
+
+    fn holding(role: &str, name: &str, value: &str) -> Target {
+        Target { value: value.into(), ..el(role, name) }
+    }
+
+    fn on(t: Target) -> Target {
+        Target { states: vec!["checked".into()], ..t }
+    }
+
+    #[test]
+    fn a_setting_that_can_be_put_back_runs_and_says_what_it_was() {
+        let v = |a: &Action, all: &[Target]| (check(a, &all[0], all, &[]), change(a, &all[0], all));
+        let ran = |s: &str| (Verdict::Setting, Some(s.to_string()));
+        let click = act("click", None);
+        assert_eq!(v(&click, &[holding("checkbox", "align left", "0")]), ran("checkbox align left, was off"));
+        assert_eq!(v(&click, &[on(el("switch", "Dark mode"))]), ran("switch Dark mode, was on"));
+        let theme = holding("combobox", "Theme", "Light");
+        assert_eq!(v(&act("select", Some("Dark")), &[theme]), ran("combobox Theme set to Dark, was Light"));
+        let volume = holding("slider", "Volume", "30");
+        assert_eq!(v(&act("set", Some("80")), &[volume]), ran("slider Volume set to 80, was 30"));
+        let radios = [el("radiobutton", "Dark"), on(el("radiobutton", "Light")), el("radiobutton", "Auto")];
+        assert_eq!(v(&click, &radios), ran("radiobutton Dark, was Light"));
+        // two groups the window doesn't tell apart: which one was it?
+        let two = [radios[0].clone(), radios[1].clone(), on(el("radiobutton", "Large"))];
+        assert!(asks(v(&click, &two).0));
+    }
+
+    #[test]
+    fn a_setting_that_may_do_more_stops() {
+        let click = act("click", None);
+        let one = |a: &Action, t: Target| check(a, &t, std::slice::from_ref(&t), &[]);
+        for name in [
+            "File Sharing",
+            "Remote Login",
+            "Make profile public",
+            "Wi-Fi",
+            "Firewall",
+            "I agree to the terms",
+            "Send read receipts",
+            "Automatically delete old mail",
+            "Allow notifications",
+            "L\u{f6}schen",
+        ] {
+            assert!(asks(one(&click, holding("checkbox", name, "0"))), "{name}");
+        }
+        for (name, was, to) in [
+            ("Who can see this", "Friends", "Family"),
+            ("Profile", "Friends", "Everyone"),
+            ("Plan", "Free", "Pro"),
+            ("Message", "Actions", "Mark as spam"),
+            ("Item", "Draft", "Published"),
+            ("Item", "Draft", "Delete"),
+        ] {
+            assert!(asks(one(&act("select", Some(to)), holding("combobox", name, was))), "{name}: {to}");
+        }
+        // System Settings: only what's around an app's switch says what it gives
+        let mut terminal = holding("switch", "Terminal", "0");
+        terminal.within = vec!["Accessibility".into()];
+        assert!(asks(one(&click, terminal.clone())), "the pane's name");
+        terminal.within = vec!["Input".into()];
+        terminal.near = vec!["Allow the applications below to control your computer.".to_string()].into();
+        assert!(asks(one(&click, terminal)), "its words");
+        // in a row that nothing tells from another, or with another just like it
+        let mut row = holding("checkbox", "Enabled", "0");
+        assert!(asks(check(&click, &row, &[row.clone(), row.clone()], &[])));
+        (row.row, row.unknown) = (true, true);
+        assert!(asks(one(&click, row)));
+        // named by the call, one of these still runs, as before
+        let sharing = holding("checkbox", "File Sharing", "0");
+        assert_eq!(verdict("click", &sharing, &allow("click", "checkbox", "File Sharing")), Verdict::Allowed);
     }
 
     #[test]
     fn allow_is_the_exact_action_role_and_name() {
-        let bold = el("checkbox", "bold");
-        assert_eq!(verdict("click", &bold, &allow("click", "checkbox", "bold")), Verdict::Allowed);
-        for a in
-            [allow("select", "checkbox", "bold"), allow("click", "button", "bold"), allow("click", "checkbox", "Bold")]
-        {
-            assert!(asks(verdict("click", &bold, &a)), "{a:?}");
+        let sharing = el("checkbox", "File Sharing");
+        assert_eq!(verdict("click", &sharing, &allow("click", "checkbox", "File Sharing")), Verdict::Allowed);
+        for a in [
+            allow("select", "checkbox", "File Sharing"),
+            allow("click", "button", "File Sharing"),
+            allow("click", "checkbox", "File sharing"),
+        ] {
+            assert!(asks(verdict("click", &sharing, &a)), "{a:?}");
         }
-        let two = [bold.clone(), bold.clone()];
-        assert!(asks(check(&act("click", None), &bold, &two, &allow("click", "checkbox", "bold"))), "which one?");
+        let two = [sharing.clone(), sharing.clone()];
+        assert!(
+            asks(check(&act("click", None), &sharing, &two, &allow("click", "checkbox", "File Sharing"))),
+            "which one?"
+        );
         assert!(asks(verdict("click", &el("button", ""), &allow("click", "button", ""))));
 
-        let v = json!([{"action": "click", "role": "checkbox", "name": "bold"}]);
-        assert_eq!(Allow::list(&v).unwrap(), allow("click", "checkbox", "bold"));
+        let v = json!([{"action": "click", "role": "checkbox", "name": "File Sharing"}]);
+        assert_eq!(Allow::list(&v).unwrap(), allow("click", "checkbox", "File Sharing"));
         for bad in [json!("change these"), json!(["change these"]), json!([{"action": "click", "role": "button"}])] {
             assert!(Allow::list(&bad).is_err(), "free text isn't an allow: {bad}");
         }
@@ -1142,6 +1309,7 @@ mod tests {
             target: t.clone(),
             was: line("before"),
             sure: true,
+            setting: None,
         };
         let said = |done: &[Done], now: &str| {
             Pending::new(act("click", None), send.clone(), String::new(), &all).after(done, &line(now)).again
