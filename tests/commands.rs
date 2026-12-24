@@ -329,9 +329,9 @@ fn status_and_health_say_what_it_may_do() {
     }
 }
 
-/// Reading Finder can use up a Mac's memory: nothing reaches agent-desktop but the question whose a window is.
+/// Searching Finder can use up a Mac's memory: nothing reaches agent-desktop but the question whose a window is.
 #[test]
-fn finder_is_refused_before_anything_reads_it() {
+fn a_search_of_finder_is_refused_before_anything_reads_it() {
     if !MAC {
         return;
     }
@@ -341,15 +341,14 @@ fn finder_is_refused_before_anything_reads_it() {
     let kept = node.state_dir_path().join("home/sessions/run-0/snapshots/s0");
     std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(kept.join("refmap.json"), r#"{"inner": {"@e1": {"source_app": "Finder"}}}"#).unwrap();
-    let batch = json!([{"command": "snapshot", "args": {"app": "Finder"}}]).to_string();
+    let batch = json!([{"command": "find", "args": {"app": "Finder"}}]).to_string();
     for args in [
-        json!(["snapshot", "--app", "Finder"]),
-        json!(["snapshot", "--app", "com.apple.finder"]),
-        json!(["snapshot", "--window-id", "w-2"]),
-        json!(["click", "@s0:e1"]),
+        json!(["find", "--app", "Finder"]),
+        json!(["find", "--app", "com.apple.finder"]),
+        json!(["find", "--window-id", "w-2"]),
+        json!(["click", "@s0:e1", "--wait-for", "button:OK"]),
         json!(["batch", batch]),
-        json!(["snapshot"]),
-        json!(["--headed", "press", "escape"]),
+        json!(["find"]),
     ] {
         for kind in ["desktop.run", "desktop.step"] {
             let r = node.run(kind, json!({"args": args, "agent": "a"})).unwrap().result;
@@ -359,11 +358,11 @@ fn finder_is_refused_before_anything_reads_it() {
             assert!(text.contains("use up the Mac's memory") && text.contains("Nothing was done"), "{text}");
         }
     }
-    let e = node.run("desktop.operate", json!({"goal": "x", "app": "Finder"})).unwrap_err().to_string();
-    assert!(e.contains("Finder is off for now") && e.contains("Use the shell"), "{e}");
     assert!(fake.calls().iter().all(|c| c.args == ["list-windows"]), "{:?}", fake.calls());
 
     let ok = |args: serde_json::Value| node.run("desktop.run", json!({"args": args, "agent": "a"})).unwrap().result;
     assert_eq!(ok(json!(["list-windows", "--app", "Finder"]))["ok"], true, "its windows can be listed");
-    assert_eq!(ok(json!(["snapshot", "--window-id", "w-1"]))["ok"], true, "another app's window can be read");
+    assert_eq!(ok(json!(["snapshot", "--app", "Finder"]))["ok"], true, "what's on screen can be read");
+    ok(json!(["find", "--window-id", "w-1"]));
+    assert_eq!(fake.calls_of("find").len(), 1, "another app's window can be searched");
 }

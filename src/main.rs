@@ -265,7 +265,7 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     Ok(Asked { args, headed, agent, label, timeout })
 }
 
-/// What to answer instead when a call could read Finder, off on macOS for now (`finder`): asked before anything is run
+/// What to answer instead when a call could search Finder, off on macOS (`finder`): asked before anything is run
 /// but `list-windows`, which says whose a window is.
 fn finder_off(x: &Ext, args: &[String]) -> anyhow::Result<Option<Value>> {
     if !cfg!(target_os = "macos") {
@@ -508,6 +508,9 @@ struct Hands<'a> {
 
 impl operator::Desk for Hands<'_> {
     fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if let Some(refused) = finder_off(self.x, args)? {
+            return Ok(refused);
+        }
         call(self.x, self.job, &self.asked, args)
     }
 
@@ -547,9 +550,6 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             said("app").context("app is missing: the one app to work in")?.to_string(),
         ),
     };
-    if cfg!(target_os = "macos") && finder::is(&app) {
-        bail!("{}, so nothing was done. {}.", finder::OFF, finder::INSTEAD);
-    }
     let allow = gate::Allow::list(&p["allow"])?;
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
     // started first, so it's warm by the time the window is read

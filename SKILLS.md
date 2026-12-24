@@ -16,9 +16,12 @@ has it. **One step is one call:** you act, and the same answer says what changed
 `list_nodes` shows which machines run it. `desktop.status` gives a machine's version and what it lets agents do.
 `desktop.run` takes the same `args` and answers agent-desktop's own JSON: only for a field the short text leaves out.
 
-**Finder is off on macOS, for now:** reading it can use up the Mac's memory. Use the shell for files (`ls`, `find`, `cp`,
-`mv`, `open`). A call that could read Finder answers `FINDER_OFF`, with nothing done. **Always name the app, window or
-ref:** a `snapshot`, `find`, `press` or `wait` without one works in whichever app is in front, so it's refused too.
+**Finder on macOS: plain snapshots and clicks work, searches don't.** `find`, `wait --text`, `snapshot --root`,
+`--wait-for`, `--wait-for-gone`, `right-click` and `select` may read a whole folder, which can use up the Mac's memory: they
+answer `FINDER_OFF`, with nothing done. In column view, act on a file, never on the column's own `list` (refused too), and a
+snapshot doesn't show which file is selected. For files themselves
+the shell is faster (`ls`, `find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a `find` or `wait --text`
+without one searches whichever app is in front, so it's refused too.
 
 ## When a person wants to watch, open the screen pane first
 
