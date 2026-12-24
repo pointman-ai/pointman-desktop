@@ -244,7 +244,7 @@ pub fn answer(env: &Value, max: usize) -> String {
         let could = &env["error"]["details"]["candidates"];
         let could =
             if could.is_null() { String::new() } else { format!("\nCandidates: {}", clip(&could.to_string(), max)) };
-        return format!("{}{could}", summary(env));
+        return format!("{}{}{could}", summary(env), missing(&env["error"]["details"]));
     }
     if d["tree"].is_object() {
         // `--wait-for` answers an action with its own snapshot
@@ -257,7 +257,7 @@ pub fn answer(env: &Value, max: usize) -> String {
     if let Some(found) = d["matches"].as_array() {
         let id = d["snapshot_id"].as_str().unwrap_or_default();
         let lines: Vec<Line> = found.iter().map(|m| Line::new(m, 0, id)).collect();
-        return format!("{} found. {}\n{}", d["total_matches"], refs(id), fit(&lines, max));
+        return format!("{} found.{} {}\n{}", d["total_matches"], missing(d), refs(id), fit(&lines, max));
     }
     if let Some(steps) = d["results"].as_array().filter(|_| env["command"] == "batch") {
         let each = max / steps.len().max(1);
@@ -306,6 +306,8 @@ fn missing(d: &Value) -> &'static str {
     if page_may_be_missing(d) {
         " Incomplete: a web page may be missing here, because the window is covered or off screen. Once it has been \
          in front for a second, it can be read."
+    } else if d["offscreen_items_unread"] == true {
+        " Incomplete: a long list's items off screen weren't read. Scroll it and look again."
     } else if d["complete"] == false || d["truncated"] == true {
         " Incomplete: what's missing here may still be in the window."
     } else {
@@ -462,6 +464,12 @@ mod tests {
         let find = json!({"ok": true, "command": "find", "data": {"snapshot_id": "s2", "total_matches": 1, "matches": [
             {"role": "button", "name": "Save", "ref_id": "@s2:e1", "states": [], "value": null, "path": ["window:x"]}]}});
         assert_eq!(answer(&find, 4000), "1 found. Refs: @s2:e1 for e1.\ne1 button Save");
+        let mut unread = find.clone();
+        unread["data"]["offscreen_items_unread"] = json!(true);
+        assert!(answer(&unread, 4000).starts_with("1 found. Incomplete: a long list's items off screen weren't read."));
+        let late = json!({"ok": false, "command": "wait", "error": {"code": "TIMEOUT", "message": "No match.",
+            "details": {"offscreen_items_unread": true}}});
+        assert!(answer(&late, 4000).starts_with("wait: TIMEOUT No match. Incomplete: a long list's items"));
         let click = json!({"ok": true, "command": "click", "data": {"disposition": {"delivery": "delivered_verified"},
             "steps": [{"label": "AXPress"}]}});
         assert_eq!(answer(&click, 4000), "click, delivered_verified");
