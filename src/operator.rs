@@ -174,7 +174,7 @@ fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>
     }
     let d = &env["data"];
     if outline::page_may_be_missing(d) {
-        return Ok(Err(Unread { why: unshown(goal), undrawn: true }));
+        return Ok(Err(Unread { why: no_page(goal), undrawn: true }));
     }
     let lines = outline::lines(d);
     Ok(Ok(Seen {
@@ -191,6 +191,15 @@ fn unshown(goal: &Goal) -> String {
     format!(
         "{}'s window needs to be shown: it's covered or off screen, and its page hasn't been drawn there, so what's in \
          it can't be read. Once it has been in front for a second, it works while covered too",
+        goal.app
+    )
+}
+
+/// A page that may be missing: covered, or in sight and not given yet.
+fn no_page(goal: &Goal) -> String {
+    format!(
+        "{}'s window may have a web page that couldn't be read. In sight, it may still be loading: try again. Covered \
+         or off screen, it needs to be shown: once it has been in front for a second, it works while covered too",
         goal.app
     )
 }
