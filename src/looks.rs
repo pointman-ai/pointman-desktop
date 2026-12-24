@@ -5,11 +5,14 @@
 //! so an older ref is sent as the newest look's ref for the same line, and not at all when no one line is it.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
 use crate::cli::{clip_middle, reads};
+use crate::operator::code;
 use crate::outline::{self, Line};
 
 /// How many looks are kept: agent-desktop itself keeps a session's newest 128 snapshots.
@@ -50,7 +53,7 @@ const ACTS: [&str; 24] = [
 pub struct Look {
     pub agent: String,
     pub snapshot: String,
-    /// What its agent is given for `snapshot`, to read and write less: `s3`.
+    /// What its agent is given for `snapshot`, to read and write less: `mk3`.
     pub short: String,
     pub app: String,
     pub window: String,
@@ -77,38 +80,43 @@ pub enum Now {
 #[derive(Default)]
 pub struct Looks {
     kept: VecDeque<Look>,
-    /// The last short name's number, and the file that keeps it: one given before a restart never names another look.
+    /// This machine's (`mark`), so that its short names mean nothing on another.
+    mark: String,
     last: u64,
+    /// Keeps `last`: a name given before a restart, or by another copy of this, never names another look.
     file: Option<PathBuf>,
 }
 
 impl Looks {
-    /// Goes on from the number in `file`, the first time: call it before the first look is kept.
-    pub fn open(&mut self, file: PathBuf) {
-        if self.file.is_none() {
-            self.last = std::fs::read_to_string(&file).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
-            self.file = Some(file);
-        }
+    pub fn open(&mut self, machine: &str, file: PathBuf) {
+        self.mark = mark(machine);
+        self.file = Some(file);
     }
 
-    /// The next short name; the snapshot's own when its number can't be kept.
+    /// The next short name; agent-desktop's own when the number can't be read or kept.
     fn name(&mut self, snapshot: &str) -> String {
-        let next = self.last + 1;
-        if let Some(file) = &self.file {
+        let next = || -> Option<u64> {
+            let file = self.file.as_ref()?;
+            let last = match std::fs::read_to_string(file) {
+                Ok(n) => n.trim().parse().ok()?,
+                Err(e) if e.kind() == ErrorKind::NotFound => 0,
+                Err(_) => return None,
+            };
+            let next = self.last.max(last) + 1;
             let new = file.with_extension("new");
-            if std::fs::write(&new, next.to_string()).and_then(|_| std::fs::rename(&new, file)).is_err() {
-                return snapshot.into();
-            }
-        }
+            std::fs::write(&new, next.to_string()).and_then(|_| std::fs::rename(&new, file)).ok()?;
+            Some(next)
+        };
+        let Some(next) = next() else { return format!("@{snapshot}") };
         self.last = next;
-        format!("s{next}")
+        format!("{}{next}", self.mark)
     }
 
     /// `args` with agent-desktop's own ref for each short one. Only `agent`'s: a number written wrong isn't another
     /// agent's window.
     pub fn full(&self, agent: &str, args: &[String]) -> Vec<String> {
         let own = |r: &String| {
-            let (short, e) = r.strip_prefix('@')?.split_once(':')?;
+            let (short, e) = r.split_once(':')?;
             let look = self.kept.iter().rev().find(|l| l.agent == agent && l.short == short)?;
             Some((r.clone(), format!("@{}:{e}", look.snapshot)))
         };
@@ -117,7 +125,7 @@ impl Looks {
 
     /// `text` with `agent`'s short name for each look it has refs of.
     pub fn short(&self, agent: &str, text: String) -> String {
-        let one = |t: String, l: &Look| t.replace(&format!("@{}:", l.snapshot), &format!("@{}:", l.short));
+        let one = |t: String, l: &Look| t.replace(&format!("@{}:", l.snapshot), &format!("{}:", l.short));
         self.kept.iter().filter(|l| l.agent == agent).fold(text, one)
     }
 
@@ -221,6 +229,13 @@ impl Look {
     }
 }
 
+/// The two letters that stand for `machine` in a short ref.
+pub fn mark(machine: &str) -> String {
+    let mut h = DefaultHasher::new();
+    machine.hash(&mut h);
+    code((h.finish() % 400) as usize)
+}
+
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
@@ -266,13 +281,13 @@ fn own(a: &str) -> (&str, &str) {
 }
 
 fn is_ref(s: &str) -> bool {
-    let parts = s.strip_prefix('@').and_then(|r| r.split_once(":e"));
-    parts.is_some_and(|(id, n)| {
-        !id.is_empty()
-            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            && !n.is_empty()
-            && n.chars().all(|c| c.is_ascii_digit())
-    })
+    let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    let Some((id, _)) = s.split_once(":e").filter(|(_, n)| number(n)) else { return false };
+    match id.strip_prefix('@') {
+        Some(id) => !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        // a short one: two letters and a number
+        None => id.is_char_boundary(2) && id[..2].chars().all(|c| c.is_ascii_lowercase()) && number(&id[2..]),
+    }
 }
 
 /// Of a snapshot's args, those that say how it looks.
@@ -790,32 +805,41 @@ mod tests {
     #[test]
     fn refs_are_short_and_never_another_looks() {
         let dir = tempfile::tempdir().unwrap();
-        let start = |file: &str| {
+        let file = dir.path().join("last-look");
+        let start = |machine: &str| {
             let mut looks = Looks::default();
-            looks.open(dir.path().join(file));
+            looks.open(machine, file.clone());
             looks
         };
-        let mut looks = start("last-look");
+        let mut looks = start("mac");
+        let m = looks.mark.clone();
+        let full = |looks: &Looks, agent: &str, a: &[&str]| {
+            let a: Vec<String> = a.iter().map(|w| w.replace('#', &m)).collect();
+            looks.full(agent, &a).join(" ").replace(&m, "#")
+        };
         looks.keep("a", &[], &data("s8f3k2p9", 0), true);
         looks.keep("a", &args(&["--root", "@s8f3k2p9:e1"]), &data("s8f3k2p9", 0), true);
         looks.keep("b", &[], &data("s7other", 0), true);
-        assert_eq!(looks.short("a", "Refs: @s8f3k2p9:e1 for e1.".into()), "Refs: @s1:e1 for e1.");
-        assert_eq!(looks.short("b", "@s7other:e1 @s0unknown:e1".into()), "@s2:e1 @s0unknown:e1");
-        let full = |looks: &Looks, agent: &str, a: &[&str]| looks.full(agent, &args(a)).join(" ");
-        assert_eq!(full(&looks, "a", &["type", "@s1:e4", "see @s1:e4"]), "type @s8f3k2p9:e4 see @s1:e4");
-        assert_eq!(full(&looks, "a", &["batch", r#"[{"ref_id":"@s1:e4"}]"#]), r#"batch [{"ref_id":"@s8f3k2p9:e4"}]"#);
+        assert_eq!(looks.short("a", "Refs: @s8f3k2p9:e1 for e1.".into()), format!("Refs: {m}1:e1 for e1."));
+        assert_eq!(looks.short("b", "@s7other:e1 @s0unknown:e1".into()), format!("{m}2:e1 @s0unknown:e1"));
+        assert_eq!(full(&looks, "a", &["type", "#1:e4", "see #1:e4"]), "type @s8f3k2p9:e4 see #1:e4");
+        assert_eq!(full(&looks, "a", &["batch", r##"[{"ref_id":"#1:e4"}]"##]), r#"batch [{"ref_id":"@s8f3k2p9:e4"}]"#);
         assert_eq!(full(&looks, "a", &["click", "@s8f3k2p9:e4"]), "click @s8f3k2p9:e4", "the long one works too");
-        assert_eq!(full(&looks, "a", &["click", "@s2:e4"]), "click @s2:e4", "another agent's");
+        assert_eq!(full(&looks, "a", &["click", "#2:e4"]), "click #2:e4", "another agent's");
+        assert_eq!(looks.now(&format!("{m}2:e4")), Now::Gone(None), "so it's refused");
 
-        let mut looks = start("last-look");
-        looks.keep("a", &[], &data("s5new", 0), true);
-        assert_eq!(full(&looks, "a", &["click", "@s1:e4"]), "click @s1:e4", "from before a restart");
-        assert_eq!(looks.now("@s1:e4"), Now::Gone(None));
-        assert_eq!(full(&looks, "a", &["click", "@s3:e4"]), "click @s5new:e4");
+        // a restart, with the one before still running
+        let mut new = start("mac");
+        new.keep("a", &[], &data("s5new", 0), true);
+        looks.keep("a", &[], &data("s6old", 0), true);
+        assert_eq!(full(&new, "a", &["click", "#1:e4"]), "click #1:e4", "from before it");
+        assert_eq!(full(&new, "a", &["click", "#3:e4"]), "click @s5new:e4");
+        assert_eq!(full(&looks, "a", &["click", "#4:e4"]), "click @s6old:e4");
+        assert_ne!(start("nixos").mark, m);
 
-        let mut looks = start("no/folder");
-        looks.keep("a", &[], &data("s5new", 0), true);
-        assert_eq!(looks.short("a", "@s5new:e4".into()), "@s5new:e4", "a number that can't be kept isn't used");
+        std::fs::write(&file, "").unwrap();
+        new.keep("a", &[], &data("s9", 0), true);
+        assert_eq!(new.short("a", "@s9:e4".into()), "@s9:e4", "no number to go on from: the long one");
     }
 
     #[test]
@@ -830,6 +854,10 @@ mod tests {
             turn(&["batch", r#"[{"ref_id":"@s1:e2"},{"ref_id": "@s1:e20"}]"#]),
             (2, r#"batch [{"ref_id":"@s2:e4"},{"ref_id": "@s1:e20"}]"#.into())
         );
+        for (word, is) in [("mk3:e16", true), ("3:16", false), ("S3:E16", false), ("s3:e16", false), ("é3:e1", false)]
+        {
+            assert_eq!(is_ref(word), is, "{word}");
+        }
     }
 
     #[test]

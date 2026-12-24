@@ -261,7 +261,7 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     }
     let agent = cli::agent_id(job.params["agent"].as_str());
     let mut looks = lock(&x.looks);
-    looks.open(x.state().join("last-look"));
+    looks.open(&x.h.machine(), x.state().join("last-look"));
     let args = looks.full(&agent, &args);
     drop(looks);
     let label = cli::label(&agent, job.params["doing"].as_str());

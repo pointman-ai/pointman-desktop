@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::*;
+use desktop::looks::mark;
 use pointman_extension::testing::{Done, RunOptions};
 use serde_json::json;
 
@@ -49,7 +50,8 @@ fn a_step_answers_in_its_text() {
     let node = node(&fake, json!({}));
     let step = |args: serde_json::Value| node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result;
     let look = step(json!(["snapshot", "--app", "TextEdit"]));
-    assert_eq!(look["text"], "TextEdit, Downloads (w-1). Refs: @s1:e1 for e1.\ne1 button Back");
+    let m = mark("testbox");
+    assert_eq!(look["text"], format!("TextEdit, Downloads (w-1). Refs: {m}1:e1 for e1.\ne1 button Back"));
     assert!(look.get("data").is_none(), "the tree is answered once, as text: {look}");
     assert!(fake.calls_of("cursor-overlay").is_empty(), "looking sets no cursor");
     assert!(step(json!(["click", "@s1:e1"]))["text"].as_str().unwrap().starts_with("click, delivered\n"));
@@ -73,13 +75,15 @@ fn a_short_ref_is_sent_as_the_engines_own() {
     let step = |agent: &str, args: serde_json::Value| {
         node.run("desktop.step", json!({"args": args, "agent": agent})).unwrap().result["text"].to_string()
     };
-    assert!(step("a", json!(["snapshot", "--app", "TextEdit"])).contains("Refs: @s1:e1 for e1."));
-    assert!(step("b", json!(["snapshot", "--app", "TextEdit"])).contains("Refs: @s2:e1 for e1."), "b's name for it");
-    node.run("desktop.run", json!({"args": ["get", "@s2:e1"], "agent": "b"})).unwrap();
+    let short = |n: u8| format!("{}{n}:e1", mark("testbox"));
+    let given = |n: u8| format!("Refs: {} for e1.", short(n));
+    assert!(step("a", json!(["snapshot", "--app", "TextEdit"])).contains(&given(1)));
+    assert!(step("b", json!(["snapshot", "--app", "TextEdit"])).contains(&given(2)), "b's name for it");
+    node.run("desktop.run", json!({"args": ["get", short(2)], "agent": "b"})).unwrap();
     assert!(fake.calls_of("get")[0].args.ends_with(&["@s1:e1".into()]), "{:?}", fake.calls_of("get"));
-    assert!(step("a", json!(["click", "@s2:e1"])).contains("nothing was done"), "b's, not a's");
+    assert!(step("a", json!(["click", short(2)])).contains("nothing was done"), "b's, not a's");
     assert!(fake.calls_of("click").is_empty());
-    assert!(step("b", json!(["click", "@s2:e1"])).contains("Refs: @s3:e1 for e1."));
+    assert!(step("b", json!(["click", short(2)])).contains(&given(3)));
     assert!(fake.calls_of("click")[0].args.ends_with(&["@s1:e1".into()]), "{:?}", fake.calls_of("click"));
 }
 
@@ -95,8 +99,11 @@ fn an_action_answers_what_it_changed() {
     step(json!(["snapshot", "--app", "TextEdit"]));
     assert_eq!(
         step(json!(["click", "@s1:e1"])),
-        "click, delivered\nChanged (older refs still work for the rest). TextEdit, Downloads (w-1). Refs: @s2:e1 for e1.\n\
-         + e2 button Forward"
+        format!(
+            "click, delivered\nChanged (older refs still work for the rest). TextEdit, Downloads (w-1). Refs: {}2:e1 \
+             for e1.\n+ e2 button Forward",
+            mark("testbox")
+        )
     );
     let last = fake.calls_of("snapshot").pop().unwrap();
     assert!(last.args.ends_with(&["--window-id".into(), "w-1".into()]), "{:?}", last.args);
