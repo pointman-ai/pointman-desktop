@@ -46,9 +46,11 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 | `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 
-- **The operator's gate is code (`src/gate.rs`), never the model.** Looking around and writing in fields runs. A
-  setting, a menu's choice, a link or an unknown button stops for a yes, unless `allow` names it by action, role, name
-  and, for a choice, its text. A name or a choice that says send, delete, buy, sign in, OK and the like stops every
+- **The operator's gate is code (`src/gate.rs`), never the model.** Looking around and writing in fields runs. So does
+  a setting that can be put back (a checkbox, a switch, a radio button, a menu's choice, a slider): the window says what
+  it was, and nothing in it or around it says sharing, access, money or the network. The answer lists each one with what
+  it was (`changed`). Any other setting, a link or an unknown button stops for a yes, unless `allow` names it by action,
+  role, name and, for a choice, its text. A name or a choice that says send, delete, buy, sign in, OK and the like stops every
   time. Password fields are refused, and there are no key presses. A yes shows the app and what the window's fields
   hold, covers one action, and only if that element, everything around it, what's selected and the fields are as they
   were: around it is its row, or all of the window when it's the only one of its kind there. One of several alike, or

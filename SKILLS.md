@@ -89,7 +89,11 @@ should be true at the end; click yourself when you need to see each step.
 
 - **Say the end, exactly:** "The document's text is exactly 'Lunch at 1', and it is centred". It only knows the goal.
 - **Two windows open:** give `window`, its title.
-- **`allow`** names a change your person already asked for: `{"action": "click", "role": "checkbox", "name": "bold"}`,
+- **Settings that can be put back need no yes.** The answer lists each one it changed and what it was
+  (`Settings changed`): tell your person.
+- **A setting still stops** when it may do more (sharing, access, money, the network), or the window doesn't say what it
+  was.
+- **`allow`** names a change your person already asked for that would stop: `{"action": "click", "role": "checkbox", "name": "File Sharing"}`,
   as a snapshot has them. For `select`, `set` and `type` it also has the `text`, exactly: the one choice they asked for.
   Never add one they didn't ask for.
 - **Links stop for a yes,** unless `allow` names them or they only page or go back.
