@@ -15,7 +15,7 @@ use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
-use desktop::{finder, gate, install, outline, session};
+use desktop::{gate, install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
 use pointman_extension::v1::health::part::State;
@@ -265,20 +265,6 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     Ok(Asked { args, headed, agent, label, timeout })
 }
 
-/// What to answer instead when a call could search Finder, off on macOS (`finder`): asked before anything is run
-/// but `list-windows`, which says whose a window is.
-fn finder_off(x: &Ext, args: &[String]) -> anyhow::Result<Option<Value>> {
-    if !cfg!(target_os = "macos") {
-        return Ok(None);
-    }
-    let home = x.home()?;
-    let of_window = |id: &str| {
-        let list = x.cli().and_then(|bin| x.quick(&bin, &home, &["list-windows"])).ok()?;
-        finder::app_of_window(&list, id)
-    };
-    Ok(finder::refusal(args, &|r| finder::app_of_ref(&home, r), &of_window))
-}
-
 /// One agent-desktop command in the shared session, as the agent's cursor: its envelope.
 fn call(x: &Ext, job: &Job, asked: &Asked, args: &[String]) -> anyhow::Result<Value> {
     let bin = x.cli()?;
@@ -344,11 +330,6 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
 /// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
 fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let asked = asked(x, job)?;
-    if let Some(mut refused) = finder_off(x, &asked.args)? {
-        refused["text"] = Value::String(cli::summary(&refused));
-        refused["machine"] = Value::String(x.h.machine());
-        return Ok(refused);
-    }
     lock(&x.looks).acting(&asked.agent, &asked.args);
     let (mut answer, shot) = call_and_post(x, job, &asked)?;
     // a ref from here may be used in a step
@@ -376,11 +357,7 @@ fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
 fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let max = job.params["max"].as_u64().unwrap_or(STEP_MAX) as usize;
     let mut asked = asked(x, job)?;
-    let refused = match finder_off(x, &asked.args)? {
-        Some(refused) => Some(refused),
-        None => newest_refs(x, job, &mut asked)?,
-    };
-    let env = match refused {
+    let env = match newest_refs(x, job, &mut asked)? {
         Some(refused) => refused,
         None => {
             lock(&x.looks).acting(&asked.agent, &asked.args);
@@ -508,9 +485,6 @@ struct Hands<'a> {
 
 impl operator::Desk for Hands<'_> {
     fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
-        if let Some(refused) = finder_off(self.x, args)? {
-            return Ok(refused);
-        }
         call(self.x, self.job, &self.asked, args)
     }
 

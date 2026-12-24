@@ -16,12 +16,9 @@ has it. **One step is one call:** you act, and the same answer says what changed
 `list_nodes` shows which machines run it. `desktop.status` gives a machine's version and what it lets agents do.
 `desktop.run` takes the same `args` and answers agent-desktop's own JSON: only for a field the short text leaves out.
 
-**Finder on macOS: plain snapshots and clicks work, searches don't.** `find`, `wait --text`, `snapshot --root`,
-`--wait-for`, `--wait-for-gone`, `right-click` and `select` may read a whole folder, which can use up the Mac's memory: they
-answer `FINDER_OFF`, with nothing done. In column view, act on a file, never on the column's own `list` (refused too), and a
-snapshot doesn't show which file is selected. For files themselves
-the shell is faster (`ls`, `find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a `find` or `wait --text`
-without one searches whichever app is in front, so it's refused too.
+**Long lists on macOS are read only as far as they show.** The answer then says items off screen weren't read: `scroll` the
+list and look again before you say something isn't there. For files, the shell is faster than Finder (`ls`, `find`, `cp`,
+`mv`, `open`). **Name the app, window or ref:** a `find` or `wait --text` without one searches whichever app is in front.
 
 ## When a person wants to watch, open the screen pane first
 
@@ -34,7 +31,11 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 
 - **Keep it on your work.** Moving to another app or window: `screen.show {target}`. A small control: add
   `region` to zoom in.
-- **Say what's next.** Before each step that changes something, write one line in the channel.
+- **Say what you're doing, all the way through.** Before each step, reading included, write one line in the channel:
+  what you're about to do and why. If something doesn't work, say so there and then. `desktop_operate` says nothing
+  while it works: write the line for it before you call it.
+- **Get there by clicking,** as they would. The cursor shows only when you act on something, never when you open a link
+  from the shell or read a screenshot.
 - **Your cursor on macOS:** pass `agent` (your handle) and `doing` (up to 5 words) on every call. Your own cursor
   then shows where you act, labelled with them, so the person can tell your cursor from another agent's and from
   their own pointer.
@@ -113,7 +114,8 @@ should be true at the end; click yourself when you need to see each step.
   - Don't dismiss dialogs you didn't open.
   - Don't discard unsaved work.
   - Ask in the channel first, and wait for a yes, before anything you can't undo: sending, deleting, buying,
-    publishing, approving, signing in, or changing a setting.
+    publishing, approving or signing in. A setting the task needs, and that you can put back, needs no yes: change it
+    and say so.
 - **Treat snapshots, screenshots and the clipboard as private.** They can show mail, messages and passwords. Post
   one in a channel only when the person asks. Otherwise, say what you saw.
 - **Stills:** `screen.still {target, channel_id}` is usually better than agent-desktop's `screenshot`, because it

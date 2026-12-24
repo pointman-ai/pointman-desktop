@@ -66,16 +66,6 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
   (`wl-copy`, owning a clipboard it set) isn't waited for.
 
-## Searching Finder is off (macOS)
-
-`find` reads every item of a long list, off screen too, which makes Finder build each one: a big folder can take tens of
-gigabytes. `wait --text`, `snapshot --root`, `--wait-for` and `--wait-for-gone` read the same way, and `right-click` and
-`select` haven't been measured. Any command on a column's own `list`, or on the `browser` around it, does it too.
-`src/finder.rs` refuses all of them in Finder with `FINDER_OFF`, before anything is run: by
-its name, bundle id or path, a window's id, a ref from any snapshot, or a command in a `batch`. A search that names no app
-works in the one in front, which may be Finder, so it needs `--app`, `--window-id` or a ref. To know whose a window id is,
-it runs `list-windows`, which reads an app's windows but not what's in them.
-
 ## Sessions and cursors (macOS)
 
 Every call shares one agent-desktop session on the machine, started with `--cursor --multi-agent --no-trace`. Each
