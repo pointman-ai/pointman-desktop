@@ -5,6 +5,7 @@
 //! so an older ref is sent as the newest look's ref for the same line, and not at all when no one line is it.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -49,6 +50,8 @@ const ACTS: [&str; 24] = [
 pub struct Look {
     pub agent: String,
     pub snapshot: String,
+    /// What its agent is given for `snapshot`, to read and write less: `s3`.
+    pub short: String,
     pub app: String,
     pub window: String,
     /// How it looked (`-i`, `--root`…), without which window: the next look is the same.
@@ -72,16 +75,62 @@ pub enum Now {
 }
 
 #[derive(Default)]
-pub struct Looks(VecDeque<Look>);
+pub struct Looks {
+    kept: VecDeque<Look>,
+    /// The last short name's number, and the file that keeps it: one given before a restart never names another look.
+    last: u64,
+    file: Option<PathBuf>,
+}
 
 impl Looks {
+    /// Goes on from the number in `file`, the first time: call it before the first look is kept.
+    pub fn open(&mut self, file: PathBuf) {
+        if self.file.is_none() {
+            self.last = std::fs::read_to_string(&file).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+            self.file = Some(file);
+        }
+    }
+
+    /// The next short name; the snapshot's own when its number can't be kept.
+    fn name(&mut self, snapshot: &str) -> String {
+        let next = self.last + 1;
+        if let Some(file) = &self.file {
+            let new = file.with_extension("new");
+            if std::fs::write(&new, next.to_string()).and_then(|_| std::fs::rename(&new, file)).is_err() {
+                return snapshot.into();
+            }
+        }
+        self.last = next;
+        format!("s{next}")
+    }
+
+    /// `args` with agent-desktop's own ref for each short one. Only `agent`'s: a number written wrong isn't another
+    /// agent's window.
+    pub fn full(&self, agent: &str, args: &[String]) -> Vec<String> {
+        let own = |r: &String| {
+            let (short, e) = r.strip_prefix('@')?.split_once(':')?;
+            let look = self.kept.iter().rev().find(|l| l.agent == agent && l.short == short)?;
+            Some((r.clone(), format!("@{}:{e}", look.snapshot)))
+        };
+        with_refs(args, &refs(args).iter().filter_map(own).collect())
+    }
+
+    /// `text` with `agent`'s short name for each look it has refs of.
+    pub fn short(&self, agent: &str, text: String) -> String {
+        let one = |t: String, l: &Look| t.replace(&format!("@{}:", l.snapshot), &format!("@{}:", l.short));
+        self.kept.iter().filter(|l| l.agent == agent).fold(text, one)
+    }
+
     /// Keeps the snapshot in `data`, if there is one, as what `agent` saw with `args`. A `find`'s refs have a
     /// snapshot too, but only its app is known.
     pub fn keep(&mut self, agent: &str, args: &[String], data: &Value, shown: bool) {
         let Some(snapshot) = data["snapshot_id"].as_str() else { return };
-        self.0.push_back(Look {
+        let named = self.kept.iter().find(|l| l.snapshot == snapshot && l.agent == agent).map(|l| l.short.clone());
+        let short = named.unwrap_or_else(|| self.name(snapshot));
+        self.kept.push_back(Look {
             agent: agent.into(),
             snapshot: snapshot.into(),
+            short,
             app: data["app"].as_str().or(flag(args, "--app")).unwrap_or_default().into(),
             window: data["window"]["id"].as_str().or(flag(args, "--window-id")).unwrap_or_default().into(),
             how: how(args),
@@ -89,8 +138,8 @@ impl Looks {
             shown,
             old: false,
         });
-        if self.0.len() > KEPT {
-            self.0.pop_front();
+        if self.kept.len() > KEPT {
+            self.kept.pop_front();
         }
     }
 
@@ -104,7 +153,7 @@ impl Looks {
             Some(look) => look.app,
             None => flag(args, "--app").unwrap_or_default().to_string(),
         };
-        for l in &mut self.0 {
+        for l in &mut self.kept {
             l.old |= app.is_empty() || l.app.is_empty() || l.app.eq_ignore_ascii_case(&app);
         }
     }
@@ -115,11 +164,11 @@ impl Looks {
         let from = |l: &&Look| l.snapshot == snapshot;
         let line = |l: &Look| l.lines.iter().position(|l| l.at.as_deref() == Some(e));
         // looks at parts of a window (`--root`) share its snapshot, each with refs of its own
-        let of = self.0.iter().rev().filter(from).find(|l| line(l).is_some());
-        let Some(look) = of.or_else(|| self.0.iter().rev().find(from)) else { return Now::Gone(None) };
+        let of = self.kept.iter().rev().filter(from).find(|l| line(l).is_some());
+        let Some(look) = of.or_else(|| self.kept.iter().rev().find(from)) else { return Now::Gone(None) };
         // a `find` has no lines: only its own refs, good until something is done
         let same = |l: &&Look| l.window == look.window && l.app == look.app && !l.lines.is_empty();
-        let newest = self.0.iter().rev().find(same).filter(|_| !look.lines.is_empty()).unwrap_or(look);
+        let newest = self.kept.iter().rev().find(same).filter(|_| !look.lines.is_empty()).unwrap_or(look);
         if !newest.old && newest.snapshot == look.snapshot {
             return Now::Ref(at.to_string());
         }
@@ -142,14 +191,14 @@ impl Looks {
         let text = args.join(" ");
         let has = |l: &&Look| text.contains(&format!("@{}:", l.snapshot));
         let app = flag(args, "--app");
-        let last = || self.0.iter().rev().find(|l| l.agent == agent && Some(l.app.as_str()) == app);
-        self.0.iter().rev().find(has).or_else(last).cloned()
+        let last = || self.kept.iter().rev().find(|l| l.agent == agent && Some(l.app.as_str()) == app);
+        self.kept.iter().rev().find(has).or_else(last).cloned()
     }
 
     /// What `agent` last saw of `window`, looking the same way.
     pub fn before(&self, agent: &str, window: &str, how: &[String]) -> Option<Vec<Line>> {
         let same = |l: &&Look| l.agent == agent && l.window == window && l.how == how && l.shown && !l.lines.is_empty();
-        self.0.iter().rev().find(same).map(|l| l.lines.clone())
+        self.kept.iter().rev().find(same).map(|l| l.lines.clone())
     }
 }
 
@@ -736,6 +785,37 @@ mod tests {
         assert_eq!(looks.now("@f1:e1"), Now::Ref("@f1:e1".into()));
         looks.acting("a", &args(&["press", "return", "--app", "probe"]));
         assert_eq!(looks.now("@f1:e1"), Now::Gone(None));
+    }
+
+    #[test]
+    fn refs_are_short_and_never_another_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |file: &str| {
+            let mut looks = Looks::default();
+            looks.open(dir.path().join(file));
+            looks
+        };
+        let mut looks = start("last-look");
+        looks.keep("a", &[], &data("s8f3k2p9", 0), true);
+        looks.keep("a", &args(&["--root", "@s8f3k2p9:e1"]), &data("s8f3k2p9", 0), true);
+        looks.keep("b", &[], &data("s7other", 0), true);
+        assert_eq!(looks.short("a", "Refs: @s8f3k2p9:e1 for e1.".into()), "Refs: @s1:e1 for e1.");
+        assert_eq!(looks.short("b", "@s7other:e1 @s0unknown:e1".into()), "@s2:e1 @s0unknown:e1");
+        let full = |looks: &Looks, agent: &str, a: &[&str]| looks.full(agent, &args(a)).join(" ");
+        assert_eq!(full(&looks, "a", &["type", "@s1:e4", "see @s1:e4"]), "type @s8f3k2p9:e4 see @s1:e4");
+        assert_eq!(full(&looks, "a", &["batch", r#"[{"ref_id":"@s1:e4"}]"#]), r#"batch [{"ref_id":"@s8f3k2p9:e4"}]"#);
+        assert_eq!(full(&looks, "a", &["click", "@s8f3k2p9:e4"]), "click @s8f3k2p9:e4", "the long one works too");
+        assert_eq!(full(&looks, "a", &["click", "@s2:e4"]), "click @s2:e4", "another agent's");
+
+        let mut looks = start("last-look");
+        looks.keep("a", &[], &data("s5new", 0), true);
+        assert_eq!(full(&looks, "a", &["click", "@s1:e4"]), "click @s1:e4", "from before a restart");
+        assert_eq!(looks.now("@s1:e4"), Now::Gone(None));
+        assert_eq!(full(&looks, "a", &["click", "@s3:e4"]), "click @s5new:e4");
+
+        let mut looks = start("no/folder");
+        looks.keep("a", &[], &data("s5new", 0), true);
+        assert_eq!(looks.short("a", "@s5new:e4".into()), "@s5new:e4", "a number that can't be kept isn't used");
     }
 
     #[test]

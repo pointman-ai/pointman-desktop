@@ -67,6 +67,23 @@ fn a_step_answers_in_its_text() {
 }
 
 #[test]
+fn a_short_ref_is_sent_as_the_engines_own() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({}));
+    let step = |agent: &str, args: serde_json::Value| {
+        node.run("desktop.step", json!({"args": args, "agent": agent})).unwrap().result["text"].to_string()
+    };
+    assert!(step("a", json!(["snapshot", "--app", "TextEdit"])).contains("Refs: @s1:e1 for e1."));
+    assert!(step("b", json!(["snapshot", "--app", "TextEdit"])).contains("Refs: @s2:e1 for e1."), "b's name for it");
+    node.run("desktop.run", json!({"args": ["get", "@s2:e1"], "agent": "b"})).unwrap();
+    assert!(fake.calls_of("get")[0].args.ends_with(&["@s1:e1".into()]), "{:?}", fake.calls_of("get"));
+    assert!(step("a", json!(["click", "@s2:e1"])).contains("nothing was done"), "b's, not a's");
+    assert!(fake.calls_of("click").is_empty());
+    assert!(step("b", json!(["click", "@s2:e1"])).contains("Refs: @s3:e1 for e1."));
+    assert!(fake.calls_of("click")[0].args.ends_with(&["@s1:e1".into()]), "{:?}", fake.calls_of("click"));
+}
+
+#[test]
 fn an_action_answers_what_it_changed() {
     let fake = Fake::new();
     let node = node(&fake, json!({}));
