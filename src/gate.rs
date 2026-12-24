@@ -881,19 +881,24 @@ mod tests {
 
     #[test]
     fn allow_is_the_exact_action_role_and_name() {
-        let bold = el("checkbox", "bold");
-        assert_eq!(verdict("click", &bold, &allow("click", "checkbox", "bold")), Verdict::Allowed);
-        for a in
-            [allow("select", "checkbox", "bold"), allow("click", "button", "bold"), allow("click", "checkbox", "Bold")]
-        {
-            assert!(asks(verdict("click", &bold, &a)), "{a:?}");
+        let sharing = el("checkbox", "File Sharing");
+        assert_eq!(verdict("click", &sharing, &allow("click", "checkbox", "File Sharing")), Verdict::Allowed);
+        for a in [
+            allow("select", "checkbox", "File Sharing"),
+            allow("click", "button", "File Sharing"),
+            allow("click", "checkbox", "File sharing"),
+        ] {
+            assert!(asks(verdict("click", &sharing, &a)), "{a:?}");
         }
-        let two = [bold.clone(), bold.clone()];
-        assert!(asks(check(&act("click", None), &bold, &two, &allow("click", "checkbox", "bold"))), "which one?");
+        let two = [sharing.clone(), sharing.clone()];
+        assert!(
+            asks(check(&act("click", None), &sharing, &two, &allow("click", "checkbox", "File Sharing"))),
+            "which one?"
+        );
         assert!(asks(verdict("click", &el("button", ""), &allow("click", "button", ""))));
 
-        let v = json!([{"action": "click", "role": "checkbox", "name": "bold"}]);
-        assert_eq!(Allow::list(&v).unwrap(), allow("click", "checkbox", "bold"));
+        let v = json!([{"action": "click", "role": "checkbox", "name": "File Sharing"}]);
+        assert_eq!(Allow::list(&v).unwrap(), allow("click", "checkbox", "File Sharing"));
         for bad in [json!("change these"), json!(["change these"]), json!([{"action": "click", "role": "button"}])] {
             assert!(Allow::list(&bad).is_err(), "free text isn't an allow: {bad}");
         }
