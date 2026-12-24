@@ -11,6 +11,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::clip;
+use crate::login::{self, Login};
 use crate::outline::Line;
 
 /// What the operator can ask for: one word for each thing, so an `allow` for `click` isn't missed for a `toggle`. `text` goes with `set` and `type`.
@@ -462,7 +463,7 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
         return Refuse(format!("there is no action {verb}"));
     }
     if t.secret() {
-        return Refuse("it's a password field".into());
+        return Refuse(NO_LOGIN.into());
     }
     if t.is("disabled") {
         return Refuse("it's disabled".into());
@@ -507,6 +508,82 @@ pub fn check(a: &Action, t: &Target, all: &[Target], allow: &[Allow]) -> Verdict
     }
 }
 
+const NO_LOGIN: &str = "it's a password field, and only a saved login goes in one: its person saves it with `/desktop \
+                        add`, and the call gives its name as `login`";
+/// The buttons and links that sign in, by their whole name.
+const SIGN_IN: [&str; 5] = ["sign in", "signin", "log in", "login", "log on"];
+/// What a form that asks for the email first calls its button.
+const NEXT: [&str; 2] = ["next", "continue"];
+
+/// The name of the login's value that `a` types.
+pub fn filled<'a>(a: &'a Action, login: &Login) -> Option<&'a str> {
+    let name = login::named(a.text.as_deref()?)?;
+    (a.verb == "set" && login.value(name).is_some()).then_some(name)
+}
+
+/// Whether `a` may run on `t` because the call gave a login; None when that says nothing about it. `done` is what was
+/// done for this goal, in order.
+pub fn check_login(a: &Action, t: &Target, all: &[Target], done: &[Done], login: &Login) -> Option<Verdict> {
+    use Verdict::*;
+    let said = a.text.as_deref().filter(|_| WITH_TEXT.contains(&a.verb.as_str())).unwrap_or_default();
+    if said.contains("{{") {
+        let Some(name) = filled(a, login) else {
+            let tokens = login.tokens();
+            return Some(Refuse(format!("a login's value goes in by itself, with set: the text is one of {tokens}")));
+        };
+        if !t.is_field() || t.is("disabled") {
+            return Some(Refuse("a login's value goes only into a field that can be written in".into()));
+        }
+        // anywhere else it would be on screen
+        if login.hidden(name) && !t.is("secure") {
+            return Some(Refuse(format!("{name} is hidden, and this isn't a password field")));
+        }
+        return Some(Run);
+    }
+    (a.verb == "click" && signs_in(t, all, done, login)).then_some(Allowed)
+}
+
+/// Pressing `t` signs in with the login the call gave: a link to the form, or the form's own button once the login is
+/// in it. Pressed once for each time it's filled in: a second try may lock the account.
+fn signs_in(t: &Target, all: &[Target], done: &[Done], login: &Login) -> bool {
+    let name = t.name.to_lowercase();
+    let alone = all.iter().filter(|o| o.role == t.role && o.name == t.name).count() == 1;
+    if !alone || t.is("disabled") {
+        return false;
+    }
+    let ready = || {
+        let (i, field) = last_filled(done, login)?;
+        (!done[i..].iter().any(pressed) && there(&done[i].target, all)).then_some(field)
+    };
+    match t.role.as_str() {
+        "link" => SIGN_IN.contains(&name.as_str()) && !done.iter().any(|d| pressed(d) && d.target.name == t.name),
+        "button" if SIGN_IN.contains(&name.as_str()) => ready().is_some(),
+        // after a password these may agree to something else
+        "button" if NEXT.contains(&name.as_str()) => ready().is_some_and(|field| !login.hidden(field)),
+        _ => false,
+    }
+}
+
+fn pressed(d: &Done) -> bool {
+    d.action.verb == "click" && ["button", "link"].contains(&d.target.role.as_str())
+}
+
+/// The last value of the login that was typed: where in `done`, and its name.
+fn last_filled<'a>(done: &'a [Done], login: &Login) -> Option<(usize, &'a str)> {
+    done.iter().enumerate().rev().find_map(|(i, d)| Some((i, filled(&d.action, login)?)))
+}
+
+/// The field `was` is still in the window.
+fn there(was: &Target, all: &[Target]) -> bool {
+    all.iter().any(|t| (&t.role, &t.name, &t.within) == (&was.role, &was.name, &was.within))
+}
+
+/// Something was pressed after the login's hidden value was typed, and the field it's in is still there.
+pub fn still_signing_in(done: &[Done], all: &[Target], login: &Login) -> bool {
+    last_filled(done, login)
+        .is_some_and(|(i, name)| login.hidden(name) && done[i..].iter().any(pressed) && there(&done[i].target, all))
+}
+
 /// What `a` changes about a setting, and what that was, so it can be put back: "checkbox Mute, was off". None when `t`
 /// isn't a setting, or the window doesn't say what it was.
 pub fn change(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
@@ -549,10 +626,25 @@ fn reaches_far(a: &Action, t: &Target, all: &[Target]) -> Option<String> {
     if !own.iter().all(|s| s.is_ascii()) {
         return Some("what this setting does isn't known from its name".into());
     }
-    let inside = || own.into_iter().chain(t.within.iter().map(String::as_str));
-    let word = grave(&t.value).or_else(|| inside().find_map(|s| listed(s, &FAR)));
+    let word = grave(&t.value).or_else(|| own.iter().find_map(|s| listed(s, &FAR)));
+    let word = word.or_else(|| t.within.iter().find_map(|s| listed(&fileless(s), &FAR)));
     let word = word.or_else(|| t.near.iter().find_map(|s| listed(s, &GIVES)));
     word.map(|w| format!("it's a setting, and \"{w}\" says it may do more than can be put back"))
+}
+
+/// A window's title without its file's name: "Lunch plan.rtf — Edited" is what someone called it, not what a setting in
+/// it does.
+fn fileless(title: &str) -> String {
+    let is_file = |s: &str| {
+        s.trim().rsplit_once('.').is_some_and(|(name, ext)| {
+            !name.is_empty()
+                && (1..=5).contains(&ext.len())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && ext.contains(|c: char| c.is_ascii_alphabetic())
+        })
+    };
+    let dashed = title.replace(" \u{2013} ", " \u{2014} ").replace(" - ", " \u{2014} ");
+    dashed.split(" \u{2014} ").filter(|s| !is_file(s)).collect::<Vec<_>>().join(" \u{2014} ")
 }
 
 fn ask_unless(allow: &[Allow], a: &Action, t: &Target, all: &[Target], why: String) -> Verdict {
@@ -832,6 +924,26 @@ mod tests {
         // two groups the window doesn't tell apart: which one was it?
         let two = [radios[0].clone(), radios[1].clone(), on(el("radiobutton", "Large"))];
         assert!(asks(v(&click, &two).0));
+    }
+
+    #[test]
+    fn a_files_own_name_doesnt_stop_a_setting() {
+        for (title, is) in [
+            ("Lunch plan.rtf", ""),
+            ("Lunch plan.rtf \u{2014} Edited", "Edited"),
+            ("Plan.docx - Word", "Word"),
+            ("Lunch plan", "Lunch plan"),
+            ("Sharing", "Sharing"),
+            ("Privacy & Security", "Privacy & Security"),
+            ("Version 1.4", "Version 1.4"),
+        ] {
+            assert_eq!(fileless(title), is, "{title}");
+        }
+        let mut align = Target { value: "0".into(), ..el("checkbox", "Align centre") };
+        align.within = vec!["Lunch plan.rtf".into()];
+        assert_eq!(verdict("click", &align, &[]), Verdict::Setting);
+        align.within.push("Plan and billing".into());
+        assert!(asks(verdict("click", &align, &[])), "a heading in it still counts");
     }
 
     #[test]

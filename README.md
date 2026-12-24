@@ -42,8 +42,9 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 | Kind | Params | What |
 |---|---|---|
 | `desktop.run` | `args`, `agent?`, `doing?`, `headed?`, `timeout?` | `agent-desktop <args>` on this machine; its JSON envelope back, with `text` (a line about it) and `machine` |
-| `desktop.step` | the same, `max?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
-| `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
+| `desktop.step` | the same, `max?`, `login?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
+| `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `login?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
+| `desktop.add` | `name?` | The form that saves a login (`desktop.<name>` in the vault) |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 
 - **The operator's gate is code (`src/gate.rs`), never the model.** Looking around and writing in fields runs. So does
@@ -51,7 +52,7 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
   it was, and nothing in it or around it says sharing, access, money or the network. The answer lists each one with what
   it was (`changed`). Any other setting, a link or an unknown button stops for a yes, unless `allow` names it by action,
   role, name and, for a choice, its text. A name or a choice that says send, delete, buy, sign in, OK and the like stops every
-  time. Password fields are refused, and there are no key presses. A yes shows the app and what the window's fields
+  time. Password fields are refused without a `login`, and there are no key presses. A yes shows the app and what the window's fields
   hold, covers one action, and only if that element, everything around it, what's selected and the fields are as they
   were: around it is its row, or all of the window when it's the only one of its kind there. One of several alike, or
   in a row that nothing read tells from another, is never pressed on a yes. Every Cancel stops for a yes.
@@ -67,6 +68,26 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 - **Deadlines:** each call has 60 s unless `timeout` says otherwise (at most 600). It can be cancelled, which kills
   the CLI. Output still arriving 0.5 s after the CLI exits is dropped: a process it left behind holding the pipe
   (`wl-copy`, owning a clipboard it set) isn't waited for.
+
+## Saved logins (macOS)
+
+`/desktop add <name>` seals `{"kind":"env","vars":{"URL":…,"EMAIL":…,"PASSWORD":…},"plain":["EMAIL","URL"]}` in the vault as
+`desktop.<name>`. Names not in `plain` are hidden. The extension may open `desktop.*` and nothing else. They're apart
+from the browser extension's `browser.*`, which are test logins for agents' own browsers.
+
+- **The value never leaves the extension but to agent-desktop's stdin.** Agents and the operator's model write
+  `{{PASSWORD}}`, so that is what a job's saved params hold. Exact copies of a hidden value are blanked from what
+  agent-desktop answers before anyone, the model included, is shown it. A changed copy (base64, split) isn't caught.
+  A screenshot isn't searched.
+- **It's typed only on its own site:** `set-value --only-on <URL's origin>`. agent-desktop reads the address of the page or
+  frame holding the field in the same call that types, and refuses unless scheme, host and port match. Plain http is
+  only for this machine's own pages.
+- **Where:** the whole text of a `set` or `set-value`; a hidden one only in a field marked as a password field.
+- **What it lets the operator press without a yes** (`gate::check_login`): the only button of its kind called Sign in, Log
+  in or the like, once, after a value was typed and while its field is still there; Next or Continue after an email or
+  username, not after a password; a link called Sign in, once. All else stops as before.
+- **Done is checked:** the site gets 5 s after the press. With the form still there, the answer is `stuck`, whatever the
+  model says.
 
 ## Sessions and cursors (macOS)
 

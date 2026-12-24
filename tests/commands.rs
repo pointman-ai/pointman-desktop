@@ -352,3 +352,42 @@ fn status_and_health_say_what_it_may_do() {
         assert_ne!(access["state"], "STATE_OK", "{access}");
     }
 }
+
+#[test]
+fn a_step_types_a_saved_login_by_its_name() {
+    let fake = Fake::new();
+    let record = json!({"kind": "env", "plain": ["URL", "EMAIL"],
+        "vars": {"URL": "https://shop.example/login", "EMAIL": "bot", "PASSWORD": "hunter2 pass"}});
+    let node = node_with(&fake, json!({}), &[("desktop.shop", &record.to_string())]);
+    let step = |args: serde_json::Value, login: &str| {
+        node.run("desktop.step", json!({"args": args, "agent": "a", "login": login})).map(|d| d.result.to_string())
+    };
+    let typed = || std::fs::read_to_string(fake.dir.path().join("typed"));
+    step(json!(["snapshot", "--app", "TextEdit"]), "shop").unwrap();
+
+    let e = step(json!(["set-value", "@s1:e1", "{{PASSWORD}}"]), "shop").unwrap_err().to_string();
+    assert!(e.contains("only into a password field"), "{e}");
+    std::fs::write(fake.dir.path().join("secure"), "").unwrap();
+    for (args, login, why) in [
+        (json!(["type", "@s1:e1", "{{PASSWORD}}"]), "shop", "goes nowhere else"),
+        (json!(["set-value", "@s1:e1", "x{{PASSWORD}}"]), "shop", "goes nowhere else"),
+        (json!(["set-value", "@s1:e1", "{{PASSWORD}}", "--headed=x"]), "shop", "goes nowhere else"),
+        (json!(["batch", "[{\"a\":\"{{PASSWORD}}\"}]"]), "shop", "goes nowhere else"),
+        (json!(["set-value", "@s1:e1", "{{OTP}}"]), "shop", "it has {{EMAIL}}, {{PASSWORD}}"),
+        (json!(["set-value", "@s1:e1", "{{PASSWORD}}"]), "other", "/desktop add other"),
+        (json!(["set-value", "@s1:e1", "{{PASSWORD}}"]), "../x", "login is the name"),
+    ] {
+        let e = step(args.clone(), login).unwrap_err().to_string();
+        assert!(e.contains(why), "{args}: {e}");
+    }
+    assert!(typed().is_err(), "nothing was typed");
+
+    let out = step(json!(["set-value", "@s1:e1", "{{PASSWORD}}"]), "shop").unwrap();
+    assert_eq!(typed().unwrap(), "hunter2 pass");
+    assert!(out.contains("page shows ***") && !out.contains("hunter2"), "a page that shows it: {out}");
+    let set = &fake.calls_of("set-value")[0];
+    assert_eq!(set.flag("--only-on").as_deref(), Some("https://shop.example"));
+    assert!(set.args.contains(&"--stdin".to_string()) && fake.calls_of("focus").len() == 1);
+    let log = std::fs::read_to_string(fake.dir.path().join("calls.log")).unwrap();
+    assert!(!log.contains("hunter2"), "never on a command line");
+}

@@ -68,6 +68,11 @@ case "$1" in
     if [ -n "$4" ]; then printf 'PNGFILE' > "$4"; echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"path":"x"}}'
     else echo '{"ok":true,"command":"screenshot","version":"2.5","data":{"data":"iVBORw0KGgo=","format":"png","width":2,"height":2}}'; fi;;
   wait) sleep "$2"; echo '{"ok":true,"command":"wait","version":"2.5","data":{}}';;
+  get) echo '{"ok":true,"command":"get","version":"2.5","data":{"property":"states","value":['$([ -f "$here/secure" ] && echo '"secure"')']}}';;
+  focus) echo '{"ok":true,"command":"focus","version":"2.5","data":{}}';;
+  set-value)
+    text=$(cat); printf '%s' "$text" > "$here/typed"
+    printf '{"ok":true,"command":"set-value","version":"2.5","data":{"app":"page shows %s","disposition":{"delivery":"delivered"}}}\n' "$text";;
   crash) echo "thread 'main' panicked" >&2; exit 101;;
   *) printf '{"ok":false,"command":"%s","version":"2.5","error":{"code":"INVALID_ARGS","message":"unknown command","disposition":{"delivery":"not_delivered","retry":"safe"}}}\n' "$1"; exit 2;;
 esac
@@ -190,10 +195,16 @@ pub fn calls_in(log: &Path) -> Vec<FakeCall> {
 
 /// The extension under the stand-in, with the fake as its CLI and `settings`.
 pub fn node(fake: &Fake, settings: Value) -> StandIn {
+    node_with(fake, settings, &[])
+}
+
+/// The same, with the vault holding `secrets`.
+pub fn node_with(fake: &Fake, settings: Value, secrets: &[(&str, &str)]) -> StandIn {
     StandIn::new(ROOT)
         .binary(env!("CARGO_BIN_EXE_desktop"))
         .settings(settings)
         .machine("testbox")
+        .secrets(secrets.iter().copied())
         .env("POINTMAN_DESKTOP_CLI", fake.path())
         .env("AGENT_DESKTOP_SESSION", "someone-elses")
         .env("AGENT_DESKTOP_AGENT_ID", "someone")

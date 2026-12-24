@@ -103,13 +103,34 @@ should be true at the end; click yourself when you need to see each step.
   When it has `again`, put those words first in your question: it was done before, or may have been, and a second yes may buy or send twice.
 - **`stuck` or `limit`:** what it did stays done. Look at the window before you go on.
 - **Cancel always stops for a yes:** it may stop an order or an install, not only close a question.
-- It refuses password fields, and presses no keys.
+- **The goal needs signing in:** give `login`, the name of a saved login (below). It types the values, and pressing Sign in
+  needs no yes. With no `login`, password fields are refused. It presses no keys.
 - **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
   or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
   web page may be missing`. Reading the window pressed nothing, but an action before it may have landed: don't repeat it
   until you've looked. What you don't see may still be there. For `a web page may be missing`, take a new snapshot first:
   a page in sight may still be loading. Still missing, or `page_not_drawn`: ask your person to bring the window to the
   front for a second, then look again: after that it can be read while covered. A goal stops with `stuck` and says the same.
+
+## Sign in with a saved login
+
+Your person saves a login with `/desktop add <name>`: a site's URL, EMAIL or USERNAME, and PASSWORD. You only ever
+write its name, and `{{PASSWORD}}` for the value. **Signing in with one needs no yes when the task calls for it.**
+
+- **A goal:** `desktop_operate {goal, app, login: "shop"}`.
+- **Step by step:** `desktop_run(args=["set-value", "<ref>", "{{PASSWORD}}"], login="shop")`: the whole text, with
+  `set-value` only. Give `login` on the steps after it too: hidden values are blanked (`***`) from those answers. Then
+  click Sign in yourself.
+- **It's typed only on the login's own site:** the page or frame the field is in has to have the URL's https address.
+  `POLICY_DENIED` means it hasn't, and nothing was typed: don't look for a way round it, tell your person which site it was.
+- **A hidden value goes only into a password field.**
+- **Typed isn't signed in.** Look at the window after Sign in. Safari's pages may not notice a password that was typed
+  for them, and call it empty. Still the form? Say so, and don't press again and again: that can lock the account.
+- **No saved login?** Ask your person to run `/desktop add <name>`. Never ask for a password in a post, and never type
+  one you were given.
+- **Still ask first:** creating an account, "Sign in with Google" and the like, letting another app or site into an
+  account, and "Continue" after a password.
+- **Websites on a Mac only,** for now. Other apps' sign-ins, and Linux, are refused.
 
 ## Rules
 
@@ -122,7 +143,8 @@ should be true at the end; click yourself when you need to see each step.
   - Don't dismiss dialogs you didn't open.
   - Don't discard unsaved work.
   - Ask in the channel first, and wait for a yes, before anything you can't undo: sending, deleting, buying,
-    publishing, approving or signing in. A setting the task needs, and that you can put back, needs no yes: change it
+    publishing, approving, creating an account or giving something access to one. Signing in with a saved login needs no
+    yes. A setting the task needs, and that you can put back, needs no yes: change it
     and say so.
 - **Treat snapshots, screenshots and the clipboard as private.** They can show mail, messages and passwords. Post
   one in a channel only when the person asks. Otherwise, say what you saw.

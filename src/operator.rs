@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::cli::{clip, summary};
 use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
+use crate::login::Login;
 use crate::outline::{self, Line};
 
 pub const MODEL: &str = "claude-sonnet-5-6";
@@ -32,6 +33,8 @@ const LOOKS: usize = 3;
 const SETTLE: Duration = Duration::from_millis(150);
 /// What an action did shows in its window a moment after it's done.
 const LANDS: Duration = Duration::from_millis(100);
+/// How long a site gets to take a sign-in before its form still being there counts.
+const SIGNS_IN: Duration = Duration::from_secs(5);
 
 const RULES: &str = r#"You operate one window of a desktop app to reach a goal. Each turn you get its elements, one a line: ref, role, name, = value, [states]. Indented elements are inside the one above.
 Reply with ONLY a JSON object, no prose, no code fence:
@@ -55,6 +58,10 @@ pub trait Mind {
 /// Runs one agent-desktop command: its envelope.
 pub trait Desk {
     fn call(&mut self, args: &[String]) -> anyhow::Result<Value>;
+    /// Types the goal's login's `name` into the field `at`, on the login's own site only.
+    fn fill(&mut self, _at: &str, _name: &str) -> anyhow::Result<Value> {
+        bail!("no login was given")
+    }
     /// Stops here when the job was cancelled.
     fn check(&self) -> anyhow::Result<()>;
     fn progress(&self, doing: &str);
@@ -69,6 +76,7 @@ pub struct Goal {
     pub window: String,
     pub allow: Vec<Allow>,
     pub max_steps: usize,
+    pub login: Option<Login>,
 }
 
 /// How it ended.
@@ -287,6 +295,10 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
         .collect()
 }
 
+const NOT_SIGNED_IN: &str =
+    "the login was typed and Sign in was pressed once, but the form is still there, so it isn't \
+                             signed in as far as the window shows. Look at the window for what the site says";
+
 enum Did {
     Ok,
     /// Not done: the rest of the batch is dropped, and the model hears why.
@@ -346,7 +358,9 @@ impl Loop<'_> {
             }
             Ok(Did::Pause(Box::new(p)))
         };
-        match gate::check(a, &t, &now.targets, &self.goal.allow) {
+        let login = self.goal.login.as_ref();
+        let verdict = login.and_then(|l| gate::check_login(a, &t, &now.targets, &self.done, l));
+        match verdict.unwrap_or_else(|| gate::check(a, &t, &now.targets, &self.goal.allow)) {
             Verdict::Allowed if !now.whole => {
                 pause("the call allowed it, but the window couldn't be read whole".into())
             }
@@ -362,7 +376,10 @@ impl Loop<'_> {
     /// `was` is the window just before.
     fn run(&mut self, a: &Action, t: &Target, was: &Seen) -> anyhow::Result<Did> {
         self.desk.progress(&said(a, t));
-        let env = self.desk.call(&argv(a, t))?;
+        let env = match self.goal.login.as_ref().and_then(|l| gate::filled(a, l)) {
+            Some(name) => self.desk.fill(&t.ref_id, name)?,
+            None => self.desk.call(&argv(a, t))?,
+        };
         let sure = env["ok"] == true;
         // an error that doesn't say how far it got may have got there
         if !sure && env["error"]["disposition"]["delivery"] == "not_delivered" {
@@ -373,17 +390,25 @@ impl Loop<'_> {
         Ok(if sure { Did::Ok } else { Did::Maybe(summary(&env)) })
     }
 
+    /// Sign in was pressed and nothing after it, and the field its login went into is still in `seen`.
+    fn still_signing_in(&self, seen: &Seen) -> bool {
+        self.goal.login.as_ref().is_some_and(|l| gate::still_signing_in(&self.done, &seen.targets, l))
+    }
+
     /// The window after some actions: read again a little later while nothing shows.
     fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, Unread>, bool)> {
         thread::sleep(LANDS);
+        let by = Instant::now() + SIGNS_IN;
         let mut tries = 0;
         loop {
             tries += 1;
             let seen = look(self.desk, self.goal)?;
             let changed = seen.as_ref().map_or(true, |s| before != s.lines);
-            if changed || tries == LOOKS {
+            let signing = seen.as_ref().is_ok_and(|s| self.still_signing_in(s)) && Instant::now() < by;
+            if !signing && (changed || tries >= LOOKS) {
                 return Ok((seen, changed));
             }
+            self.desk.check()?;
             thread::sleep(SETTLE);
         }
     }
@@ -459,7 +484,15 @@ fn work(
             Err(e) => return end(End::Stuck(format!("the approved action is done, then: {}", e.why)), steps),
         }
     }
-    note = format!("Goal: {}\n{note}", goal.goal);
+    let login = goal.login.as_ref().map(|l| {
+        format!(
+            "There is a saved login for {}: set a field to exactly one of {} and its value is typed for you. You never \
+             see it. Fill in what the form asks for, then press its sign-in button once.\n",
+            l.site,
+            l.tokens()
+        )
+    });
+    note = format!("Goal: {}\n{}{note}", goal.goal, login.unwrap_or_default());
     let (mut idle, mut max, mut replies) = (0, SHOWN, 0);
     loop {
         lp.desk.check()?;
@@ -478,6 +511,10 @@ fn work(
         max = SHOWN;
         // its proof is read off the window it was shown, not taken from its words
         if reply["done"] == true && reply["actions"].as_array().is_none_or(Vec::is_empty) {
+            if lp.still_signing_in(&seen) {
+                steps.push(step);
+                return end(End::Stuck(NOT_SIGNED_IN.into()), steps);
+            }
             let proof = reply["proof"].as_array().into_iter().flatten().filter_map(Value::as_str);
             let proof = proof
                 .filter_map(|r| seen.coded.iter().find(|l| l.at.as_deref() == Some(r)))

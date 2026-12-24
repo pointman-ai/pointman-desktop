@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use common::*;
 use desktop::gate::{Allow, Pending};
+use desktop::login::Login;
 use desktop::operator::{self, Desk, End, Goal, Mind, Report};
 use pointman_extension::testing::StandIn;
 use serde_json::{json, Value};
@@ -101,6 +102,7 @@ fn goal(allow: Value) -> Goal {
         window: "w-1".into(),
         allow: Allow::list(&allow).unwrap(),
         max_steps: 6,
+        login: None,
     }
 }
 
@@ -694,5 +696,131 @@ fn a_name_the_model_retyped_is_still_the_same_name() {
     }
     for (key, typed) in [("Save As\u{2026}", "Save As"), ("Don\u{2019}t Save", "Save")] {
         assert!(reply_to(&[key], json!([["click", typed, at(1)]])).0.is_empty(), "{typed} isn't {key}");
+    }
+}
+
+const PASSWORD: &str = "hunter2 pass";
+
+/// A sign-in page: Email, Password, two buttons.
+#[derive(Default)]
+struct Door {
+    email: String,
+    password: String,
+    /// The site lets it in: the form goes when Sign in is pressed.
+    opens: bool,
+    open: bool,
+    acts: Vec<String>,
+}
+
+impl Desk for Door {
+    fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if args[0] == "snapshot" {
+            let children = if self.open {
+                json!([{"role": "statictext", "name": "Welcome back"}])
+            } else {
+                json!([{"role": "textfield", "name": "Email", "value": self.email, "ref_id": "@s1:e1"},
+                    {"role": "textfield", "name": "Password", "states": ["secure"], "ref_id": "@s1:e2"},
+                    {"role": "button", "name": "Sign in", "ref_id": "@s1:e3"},
+                    {"role": "button", "name": "Sign in with Google", "ref_id": "@s1:e4"},
+                    {"role": "button", "name": "Continue", "ref_id": "@s1:e5"}])
+            };
+            return Ok(json!({"ok": true, "command": "snapshot", "data": {"app": "Web", "complete": true,
+                "window": {"id": "w-1", "title": "Shop"}, "snapshot_id": "s1",
+                "tree": {"role": "window", "name": "Shop", "children": children}}}));
+        }
+        self.acts.push(args.join(" "));
+        self.open = self.opens && args[1] == "@s1:e3" && self.password == PASSWORD;
+        Ok(json!({"ok": true, "command": args[0], "data": {}}))
+    }
+    fn fill(&mut self, at: &str, name: &str) -> anyhow::Result<Value> {
+        self.acts.push(format!("fill {at} {name}"));
+        match name {
+            "EMAIL" => self.email = "bot".into(),
+            _ => self.password = PASSWORD.into(),
+        }
+        Ok(json!({"ok": true, "command": "set-value", "data": {}}))
+    }
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn progress(&self, _: &str) {}
+}
+
+fn record() -> String {
+    json!({"kind": "env", "vars": {"URL": "https://shop.example", "EMAIL": "bot", "PASSWORD": PASSWORD},
+        "plain": ["URL", "EMAIL"]})
+    .to_string()
+}
+
+fn sign_in(door: &mut Door, login: bool, replies: Vec<Value>) -> (Report, Vec<String>) {
+    let mut mind = Script(replies, vec![]);
+    let login = login.then(|| Login::parse("shop", &record()).unwrap());
+    let goal = Goal { login, ..goal(json!([])) };
+    let r = operator::run(door, &mut mind, &goal, Instant::now() + Duration::from_secs(20), None).unwrap();
+    (r, mind.1)
+}
+
+fn whole_form() -> Value {
+    json!({"actions": [["set", "Email", at(1), "{{EMAIL}}"], ["set", "Password", at(2), "{{PASSWORD}}"],
+        ["click", "Sign in", at(3)]]})
+}
+
+#[test]
+fn a_saved_login_signs_in_without_a_yes_or_the_model_seeing_it() {
+    let mut door = Door { opens: true, ..Default::default() };
+    let (r, shown) = sign_in(&mut door, true, vec![whole_form(), json!({"done": true, "summary": "In"})]);
+    assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
+    assert_eq!(door.acts, ["fill @s1:e1 EMAIL", "fill @s1:e2 PASSWORD", "click @s1:e3"]);
+    assert!(shown[0].contains("saved login for https://shop.example") && shown[0].contains("{{EMAIL}}, {{PASSWORD}}"));
+    assert!(!format!("{shown:?} {r:?}").contains("hunter2"));
+}
+
+/// Typed isn't signed in: Safari's pages may not notice a password that was written into them.
+#[test]
+fn a_form_thats_still_there_isnt_signed_in() {
+    let mut door = Door::default();
+    let (r, _) = sign_in(&mut door, true, vec![whole_form(), json!({"done": true, "summary": "Signed in"})]);
+    assert!(matches!(&r.end, End::Stuck(w) if w.contains("form is still there")), "{:?}", r.end);
+    // a second try could lock the account
+    let again = json!({"actions": [["click", "Sign in", at(3)]]});
+    let (r, _) = sign_in(&mut Door::default(), true, vec![whole_form(), again]);
+    assert!(matches!(&r.end, End::NeedsApproval(p) if p.action.name == "Sign in"), "{:?}", r.end);
+}
+
+#[test]
+fn a_login_opens_nothing_else() {
+    let set = |name: &str, n: usize, text: &str| json!(["set", name, at(n), text]);
+    let click = |name: &str, n: usize| json!(["click", name, at(n)]);
+    let (email, password) = (set("Email", 1, "{{EMAIL}}"), set("Password", 2, "{{PASSWORD}}"));
+    // what stops for a yes, after these
+    for (before, name, n) in [
+        (vec![], "Sign in", 3),
+        (vec![email.clone(), password.clone()], "Sign in with Google", 4),
+        (vec![email.clone(), password.clone()], "Continue", 5),
+    ] {
+        let mut actions = before.clone();
+        actions.push(click(name, n));
+        let mut door = Door::default();
+        let (r, _) = sign_in(&mut door, true, vec![json!({"actions": actions})]);
+        assert!(matches!(&r.end, End::NeedsApproval(p) if p.action.name == name), "{name}: {:?}", r.end);
+        assert_eq!(door.acts.len(), before.len(), "{name}");
+    }
+    // a form that asks for the email first
+    let mut door = Door::default();
+    sign_in(&mut door, true, vec![json!({"actions": [email, click("Continue", 5)]})]);
+    assert_eq!(door.acts, ["fill @s1:e1 EMAIL", "click @s1:e5"]);
+    // what's never typed
+    for (login, bad, why) in [
+        (true, set("Email", 1, "{{PASSWORD}}"), "isn't a password field"),
+        (true, set("Email", 1, "mine: {{PASSWORD}}"), "goes in by itself"),
+        (true, set("Password", 2, "{{OTP}}"), "goes in by itself"),
+        (true, set("Password", 2, "a guess"), "only a saved login"),
+        (true, json!(["type", "Password", at(2), "{{PASSWORD}}"]), "goes in by itself"),
+        (false, password, "/desktop add"),
+    ] {
+        let mut door = Door::default();
+        let (_, shown) = sign_in(&mut door, login, vec![json!({"actions": [bad]})]);
+        assert!(door.acts.is_empty(), "{bad}: {:?}", door.acts);
+        assert!(shown[1].contains(why), "{bad}: {}", shown[1]);
     }
 }
