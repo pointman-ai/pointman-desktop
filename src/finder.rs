@@ -1,7 +1,7 @@
 //! Searches are off in Finder on macOS. `find` reads every item of a long list, off screen too, so Finder makes each
 //! one, and a big folder can take tens of gigabytes. `--wait-for`, `--wait-for-gone`, `wait --text` and
-//! `snapshot --root` read the same way. `right-click` and `select` haven't been measured. All are refused before
-//! agent-desktop is run; the rest read what's on screen.
+//! `snapshot --root` read the same way, and so does anything done to a column's own list. `right-click` and `select`
+//! haven't been measured. All are refused before agent-desktop is run; the rest read what's on screen.
 //!
 //! What a call works in is said by name, by a window's id or by a ref. One that says none of them works in whichever
 //! app is in front, which may be Finder by the time it runs: so it's asked to name its app.
@@ -69,6 +69,8 @@ pub fn refusal(
 /// Which app a ref is in.
 pub enum Ref {
     App(String),
+    /// A list of Finder's, such as a column, or the browser that holds the columns: not a file in it.
+    FinderList,
     /// agent-desktop has no such ref either, and says so itself.
     None,
     Unknown,
@@ -79,10 +81,13 @@ fn refused(
     app_of_ref: &dyn Fn(&str) -> Ref,
     app_of_window: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(String, String)> {
+    let off = || Some((format!("Nothing was done: {OFF}."), INSTEAD.to_string()));
+    if s.refs.iter().any(|r| matches!(app_of_ref(r), Ref::FinderList)) {
+        return off();
+    }
     if !s.searches {
         return None;
     }
-    let off = || Some((format!("Nothing was done: {OFF}."), INSTEAD.to_string()));
     if s.apps.iter().any(|a| is(a)) {
         return off();
     }
@@ -98,6 +103,7 @@ fn refused(
     }
     for r in &s.refs {
         match app_of_ref(r) {
+            Ref::FinderList => return off(),
             Ref::App(app) if is(&app) => return off(),
             Ref::App(_) | Ref::None => {}
             Ref::Unknown => {
@@ -214,6 +220,7 @@ pub fn app_of_ref(home: &Path, at: &str) -> Ref {
             continue;
         }
         match one["source_app"].as_str() {
+            Some(app) if is(app) && (one["role"] == "list" || one["role"] == "browser") => return Ref::FinderList,
             Some(app) if is(app) => return Ref::App(app.into()),
             Some(app) => found = Ref::App(app.into()),
             None => return Ref::Unknown,
@@ -236,6 +243,7 @@ mod tests {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let of_ref = |r: &str| match r {
             "@f:e1" => Ref::App("Finder".into()),
+            "@f:e2" => Ref::FinderList,
             "@t:e1" => Ref::App("TextEdit".into()),
             "@none:e1" => Ref::None,
             _ => Ref::Unknown,
@@ -281,6 +289,10 @@ mod tests {
             &["wait", "--text", "x", "--app", "Finder"],
             &["wait", "--text=x", "--window-id", "w-f"],
             &["right-click", "@f:e1"],
+            &["click", "@f:e2"],
+            &["get", "@f:e2", "--property", "text"],
+            &["scroll", "@f:e2", "--direction", "down"],
+            &["drag", "--from", "@f:e1", "--to", "@f:e2"],
             &["select", "@f:e1", "Name"],
             &["click", "@f:e1", "--wait-for", "button:OK"],
             &["click", "@f:e1", "--wait-for-gone=button:OK"],
@@ -298,6 +310,8 @@ mod tests {
         assert!(one(json!({"command": "find", "args": {"root": "@f:e1"}})).is_some());
         assert!(one(json!({"command": "find", "args": {}})).is_some());
         assert!(one(json!({"command": "snapshot", "args": {"root": "@f:e1"}})).is_some());
+        assert!(one(json!({"command": "click", "args": {"ref_id": "@f:e2"}})).is_some());
+        assert!(one(json!({"command": "click", "args": {"ref_id": "@f:e1"}})).is_none());
         assert!(one(json!({"command": "wait", "args": {"text": "x", "app": "Finder"}})).is_some());
         assert!(one(json!({"command": "wait", "args": {"text": "x", "notification": true}})).is_none());
         assert!(one(json!({"command": "find", "args": {"app": "TextEdit"}})).is_none());
@@ -363,11 +377,16 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("refmap.json"), text).unwrap();
         };
-        keep("sessions/run-1/snapshots/s1", r#"{"inner": {"@e1": {"source_app": "Finder"}, "@e2": {}}}"#);
-        keep("snapshots/s2", r#"{"inner": {"@e1": {"source_app": "TextEdit"}}}"#);
+        keep(
+            "sessions/run-1/snapshots/s1",
+            r#"{"inner": {"@e1": {"source_app": "Finder", "role": "cell"}, "@e2": {},
+            "@e3": {"source_app": "Finder", "role": "list"}}}"#,
+        );
+        keep("snapshots/s2", r#"{"inner": {"@e1": {"source_app": "TextEdit", "role": "list"}}}"#);
         keep("snapshots/s3", "cut sho");
         let of = |at: &str| app_of_ref(home.path(), at);
         assert!(matches!(of("@s1:e1"), Ref::App(a) if a == "Finder"));
+        assert!(matches!(of("@s1:e3"), Ref::FinderList));
         assert!(matches!(of("@s2:e1"), Ref::App(a) if a == "TextEdit"));
         assert!(matches!(of("@s2:e9"), Ref::None) && matches!(of("@gone:e1"), Ref::None));
         assert!(matches!(of("@s1:e2"), Ref::Unknown) && matches!(of("@s3:e1"), Ref::Unknown));

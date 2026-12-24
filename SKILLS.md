@@ -18,7 +18,8 @@ has it. **One step is one call:** you act, and the same answer says what changed
 
 **Finder on macOS: plain snapshots and clicks work, searches don't.** `find`, `wait --text`, `snapshot --root`,
 `--wait-for`, `--wait-for-gone`, `right-click` and `select` may read a whole folder, which can use up the Mac's memory: they
-answer `FINDER_OFF`, with nothing done. In column view a snapshot doesn't show which file is selected. For files themselves
+answer `FINDER_OFF`, with nothing done. In column view, act on a file, never on the column's own `list` (refused too), and a
+snapshot doesn't show which file is selected. For files themselves
 the shell is faster (`ls`, `find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a `find` or `wait --text`
 without one searches whichever app is in front, so it's refused too.
 
