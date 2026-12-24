@@ -31,7 +31,11 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 
 - **Keep it on your work.** Moving to another app or window: `screen.show {target}`. A small control: add
   `region` to zoom in.
-- **Say what's next.** Before each step that changes something, write one line in the channel.
+- **Say what you're doing, all the way through.** Before each step, reading included, write one line in the channel:
+  what you're about to do and why. If something doesn't work, say so there and then. `desktop_operate` says nothing
+  while it works: write the line for it before you call it.
+- **Get there by clicking,** as they would. The cursor shows only when you act on something, never when you open a link
+  from the shell or read a screenshot.
 - **Your cursor on macOS:** pass `agent` (your handle) and `doing` (up to 5 words) on every call. Your own cursor
   then shows where you act, labelled with them, so the person can tell your cursor from another agent's and from
   their own pointer.
@@ -110,7 +114,8 @@ should be true at the end; click yourself when you need to see each step.
   - Don't dismiss dialogs you didn't open.
   - Don't discard unsaved work.
   - Ask in the channel first, and wait for a yes, before anything you can't undo: sending, deleting, buying,
-    publishing, approving, signing in, or changing a setting.
+    publishing, approving or signing in. A setting the task needs, and that you can put back, needs no yes: change it
+    and say so.
 - **Treat snapshots, screenshots and the clipboard as private.** They can show mail, messages and passwords. Post
   one in a channel only when the person asks. Otherwise, say what you saw.
 - **Stills:** `screen.still {target, channel_id}` is usually better than agent-desktop's `screenshot`, because it

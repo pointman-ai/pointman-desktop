@@ -15,14 +15,14 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use sha2::{Digest, Sha256};
 
-pub const VERSION: &str = "1.4.1-pointman.4";
+pub const VERSION: &str = "1.4.1-pointman.5";
 
-/// Each platform's archive and its sha256, from the v1.4.1-pointman.4 release.
+/// Each platform's archive and its sha256, from the v1.4.1-pointman.5 release.
 const BUILDS: [(&str, &str); 4] = [
-    ("aarch64-apple-darwin", "bafb5cbda8f46f012eac6a02d044d13d64bd31ccd9a9e95e986a624f13828466"),
-    ("x86_64-apple-darwin", "8c7fbd80d97fdd3c6c23f60f9608a2e161698f492ba2c05bc18bd2399ca483f2"),
-    ("x86_64-unknown-linux-gnu", "2a9932d1f395fa8604b24bd764bb43905ca20d91326ec422d14716afb5437232"),
-    ("aarch64-unknown-linux-gnu", "661cb2b496b2f96640b892d32a4efeb15866142fcb315c21862e6e056c23f216"),
+    ("aarch64-apple-darwin", "06a90dec2bc4638ede4e3841b52bc0343534db9e1e47f99958ddf682e63bccd4"),
+    ("x86_64-apple-darwin", "7e9bc5bb2ffc5019fb167056631c950e045e8ae77504b8748f404effa3ad387a"),
+    ("x86_64-unknown-linux-gnu", "892508012c90be4132c2927cd423cceab10ac8d29fce4e5bece0e61cfbabd5c1"),
+    ("aarch64-unknown-linux-gnu", "cc91e615fcb1e13a5ef904f63446f553bce9eb68a5bb4908fc8bca5637f27902"),
 ];
 
 pub const RELEASES: &str = "https://github.com/pointman-ai/agent-desktop/releases/download";
@@ -181,7 +181,7 @@ mod tests {
         assert!(target().is_some());
         assert_eq!(
             archive_name("x86_64-unknown-linux-gnu"),
-            "agent-desktop-v1.4.1-pointman.4-x86_64-unknown-linux-gnu.tar.gz"
+            "agent-desktop-v1.4.1-pointman.5-x86_64-unknown-linux-gnu.tar.gz"
         );
     }
 
@@ -196,7 +196,7 @@ mod tests {
             ("nested/agent-desktop", b"not at the top"),
         ]);
         let cli = install_archive(state.path(), &a, "a.tar.gz", &sum(&a)).unwrap();
-        assert_eq!(cli, state.path().join("agent-desktop/1.4.1-pointman.4/agent-desktop"));
+        assert_eq!(cli, state.path().join("agent-desktop/1.4.1-pointman.5/agent-desktop"));
         assert_eq!(std::fs::read(&cli).unwrap(), b"#!/bin/sh\n");
         assert_eq!(std::fs::read(cli.with_file_name("agent-desktop-macos-helper")).unwrap(), b"helper");
         assert!(!cli.with_file_name("README.md").exists());
