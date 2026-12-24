@@ -508,6 +508,9 @@ struct Hands<'a> {
 
 impl operator::Desk for Hands<'_> {
     fn call(&mut self, args: &[String]) -> anyhow::Result<Value> {
+        if let Some(refused) = finder_off(self.x, args)? {
+            return Ok(refused);
+        }
         call(self.x, self.job, &self.asked, args)
     }
 

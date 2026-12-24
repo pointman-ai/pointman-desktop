@@ -1,6 +1,7 @@
-//! `find` is off in Finder on macOS: it reads every item of a long list, off screen too, so Finder makes each one, and
-//! a big folder can take tens of gigabytes. `--wait-for` and `--wait-for-gone` look the same way. Those are refused
-//! before agent-desktop is run; everything else reads only what's on screen.
+//! Searches are off in Finder on macOS. `find` reads every item of a long list, off screen too, so Finder makes each
+//! one, and a big folder can take tens of gigabytes. `--wait-for`, `--wait-for-gone`, `wait --text` and
+//! `snapshot --root` read the same way. `right-click` and `select` haven't been measured. All are refused before
+//! agent-desktop is run; the rest read what's on screen.
 //!
 //! What a call works in is said by name, by a window's id or by a ref. One that says none of them works in whichever
 //! app is in front, which may be Finder by the time it runs: so it's asked to name its app.
@@ -11,9 +12,8 @@ use serde_json::{json, Value};
 
 use crate::looks;
 
-const OFF: &str = "searching Finder is off: it can use up the Mac's memory";
-const INSTEAD: &str =
-    "Take a snapshot --app Finder and use its refs, or `wait --text`. For files off screen, use the shell: ls, find";
+const OFF: &str = "that's off in Finder: it may read a whole folder, which can use up the Mac's memory";
+const INSTEAD: &str = "Take a snapshot --app Finder and use its refs. For files off screen, use the shell: ls, find";
 
 /// The flags that wait for what a search finds, `-w` aside.
 const WAITS: [&str; 2] = ["--wait-for", "--wait-for-gone"];
@@ -30,6 +30,16 @@ pub fn is(name: &str) -> bool {
     matches!(name.strip_suffix(".app").unwrap_or(name), "finder" | "com.apple.finder" | "访达")
 }
 
+/// Whether `command` reads every item of a list, or may; `has` says whether it's given a flag.
+fn searches(command: &str, has: &dyn Fn(&str) -> bool) -> bool {
+    match command {
+        "find" | "right-click" | "select" => true,
+        "wait" => has("text") && !has("notification"),
+        "snapshot" => has("root"),
+        _ => false,
+    }
+}
+
 /// One command, and what it says it works in.
 #[derive(Debug, Default, PartialEq)]
 struct Step {
@@ -38,7 +48,7 @@ struct Step {
     windows: Vec<String>,
     refs: Vec<String>,
     surface: String,
-    /// It reads every item of a list, not only those on screen.
+    /// It reads every item of a list, not only those on screen, or may.
     searches: bool,
 }
 
@@ -129,7 +139,9 @@ fn command_at(args: &[String]) -> Option<usize> {
         if !a.starts_with('-') {
             return Some(i);
         }
-        i += if VALUED.contains(&a.as_str()) { 2 } else { 1 };
+        // short flags may be joined: `-vw button:OK`
+        let joined = !a.starts_with("--") && a.find('w') == Some(a.len() - 1);
+        i += if joined || VALUED.contains(&a.as_str()) { 2 } else { 1 };
     }
     None
 }
@@ -152,15 +164,17 @@ fn step(command: &str, args: &[String], at: usize) -> Step {
         apps.extend(args[at + 1..].iter().filter(|a| !a.starts_with('-')).cloned());
     }
     let waits = |a: &String| {
-        WAITS.contains(&a.split('=').next().unwrap_or_default()) || (a.starts_with("-w") && !a.starts_with("--"))
+        WAITS.contains(&a.split('=').next().unwrap_or_default())
+            || (a.starts_with('-') && !a.starts_with("--") && a.contains('w'))
     };
+    let has = |name: &str| args.iter().any(|a| a.split('=').next() == Some(&format!("--{name}")));
     Step {
         command: command.into(),
         apps,
         windows: values("--window-id"),
         refs: looks::refs(args),
         surface: values("--surface").pop().unwrap_or_default().replace('_', "-"),
-        searches: command == "find" || args.iter().any(waits),
+        searches: searches(command, &has) || args.iter().any(waits),
     }
 }
 
@@ -176,7 +190,7 @@ fn entry(v: &Value) -> Step {
         windows: text("window_id").into_iter().collect(),
         refs: looks::refs(&words),
         surface: text("surface").unwrap_or_default().replace('_', "-"),
-        searches: command == "find",
+        searches: searches(&command, &|name| !(a[name].is_null() || a[name] == false)),
         command,
     }
 }
@@ -261,6 +275,13 @@ mod tests {
             &["find", "--root=@f:e1"],
             &["-w", "button:OK", "snapshot", "--app", "Finder"],
             &["snapshot", "--app", "Finder", "-wbutton:OK"],
+            &["-vw", "button:OK", "snapshot", "--app", "Finder"],
+            &["snapshot", "--app", "Finder", "-iw", "button:OK"],
+            &["snapshot", "--root", "@f:e1"],
+            &["wait", "--text", "x", "--app", "Finder"],
+            &["wait", "--text=x", "--window-id", "w-f"],
+            &["right-click", "@f:e1"],
+            &["select", "@f:e1", "Name"],
             &["click", "@f:e1", "--wait-for", "button:OK"],
             &["click", "@f:e1", "--wait-for-gone=button:OK"],
             &["drag", "--from", "@t:e1", "--to", "@f:e1", "--wait-for", "button:OK"],
@@ -276,6 +297,9 @@ mod tests {
         assert!(one(json!({"command": "find", "args": {"window_id": "w-f"}})).is_some());
         assert!(one(json!({"command": "find", "args": {"root": "@f:e1"}})).is_some());
         assert!(one(json!({"command": "find", "args": {}})).is_some());
+        assert!(one(json!({"command": "snapshot", "args": {"root": "@f:e1"}})).is_some());
+        assert!(one(json!({"command": "wait", "args": {"text": "x", "app": "Finder"}})).is_some());
+        assert!(one(json!({"command": "wait", "args": {"text": "x", "notification": true}})).is_none());
         assert!(one(json!({"command": "find", "args": {"app": "TextEdit"}})).is_none());
         assert!(one(json!({"command": "snapshot", "args": {"app": "Finder"}})).is_none());
         // written another way, it's the same name
@@ -289,6 +313,7 @@ mod tests {
             &["find", "--role", "button"][..],
             &["find", "--surface", "menubar"],
             &["snapshot", "--wait-for", "button:OK"],
+            &["wait", "--text", "x"],
         ] {
             assert!(code(args).is_some_and(|c| c.contains("Name the app: --app")), "{args:?}");
         }
@@ -309,7 +334,11 @@ mod tests {
             &["click", "@f:e1"],
             &["click", "@odd:e1"],
             &["press", "escape", "--app", "Finder"],
-            &["wait", "--text", "x", "--app", "Finder"],
+            &["wait", "--notification", "--text", "Done"],
+            &["wait", "500"],
+            &["snapshot", "--root", "@t:e1"],
+            &["right-click", "@t:e1"],
+            &["snapshot", "--app", "Finder", "-i"],
             &["list-surfaces", "--app", "Finder"],
             &["launch", "Finder"],
             &["find", "--app", "TextEdit"],

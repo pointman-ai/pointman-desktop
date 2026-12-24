@@ -16,11 +16,11 @@ has it. **One step is one call:** you act, and the same answer says what changed
 `list_nodes` shows which machines run it. `desktop.status` gives a machine's version and what it lets agents do.
 `desktop.run` takes the same `args` and answers agent-desktop's own JSON: only for a field the short text leaves out.
 
-**Finder on macOS: no `find`, `--wait-for` or `--wait-for-gone`.** They read every file in a folder, which can use up the
-Mac's memory, so they answer `FINDER_OFF`, with nothing done. Snapshots, clicks and `wait --text` work, on what's on
-screen. In column view a snapshot doesn't show which file is selected. For files themselves the shell is faster (`ls`,
-`find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a
-`find` without one searches whichever app is in front, so it's refused too.
+**Finder on macOS: plain snapshots and clicks work, searches don't.** `find`, `wait --text`, `snapshot --root`,
+`--wait-for`, `--wait-for-gone`, `right-click` and `select` may read a whole folder, which can use up the Mac's memory: they
+answer `FINDER_OFF`, with nothing done. In column view a snapshot doesn't show which file is selected. For files themselves
+the shell is faster (`ls`, `find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a `find` or `wait --text`
+without one searches whichever app is in front, so it's refused too.
 
 ## When a person wants to watch, open the screen pane first
 
