@@ -300,15 +300,16 @@ fn window(d: &Value) -> String {
     s
 }
 
-/// The window is covered or off screen, and the page it shows may not be in what was read: 1.4.1-pointman.4 says so.
+/// The window's web page may not be in what was read: it hasn't been drawn (covered or off screen), or, since
+/// 1.4.1-pointman.6, a browser in sight gave none.
 pub fn page_may_be_missing(d: &Value) -> bool {
     d["page_may_be_missing"] == true
 }
 
 fn missing(d: &Value) -> &'static str {
     if page_may_be_missing(d) {
-        " Incomplete: a web page may be missing here, because the window is covered or off screen. Once it has been \
-         in front for a second, it can be read."
+        " Incomplete: a web page may be missing here. Look again: it may still be loading. Still missing in a window \
+         that's covered or off screen? It can be read once it has been in front for a second."
     } else if d["offscreen_items_unread"] == true {
         " Incomplete: a long list's items off screen weren't read. Scroll it and look again."
     } else if d["complete"] == false || d["truncated"] == true {
@@ -362,7 +363,10 @@ mod tests {
         assert!(answer(&env, 4000).contains("Incomplete: what's missing here"));
         env["data"]["page_may_be_missing"] = json!(true);
         let text = answer(&env, 4000);
-        assert!(text.contains("a web page may be missing here") && text.contains("e1 button Back"), "{text}");
+        assert!(
+            text.contains("a web page may be missing here. Look again") && text.contains("e1 button Back"),
+            "{text}"
+        );
     }
 
     #[test]

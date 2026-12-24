@@ -75,6 +75,9 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 - **It takes a while to show** (a page, a save): add `"--wait-for", "button:Done"` to the action. Never sleep.
 - **A big window:** `… 8 more treeitem (e33 to e91)` is a fold: those refs work, and `find` names them. Work in one part
   with `["snapshot", "--root", "<ref>"]`: actions there answer that part. `max` (characters, 3,600) unfolds more.
+- **A big web page:** a snapshot stops 10 levels down, so a page such as YouTube ends in `group (1 inside)` lines. Add
+  `"--max-depth", "50", "--timeout-ms", "15000"` to read all of it, or `--root` with one of those refs. A `find` that ends in
+  `TIMEOUT` there needs `--timeout-ms` too.
 - **Two windows:** `["snapshot", "--window-id", "w-12"]`. `list-windows` and `list-apps` show what's running.
 - **The full guide:** `["skills", "get", "desktop"]` with `max` 30000, plus `["skills", "get", "platform"]` for that
   machine's OS.
@@ -100,8 +103,9 @@ should be true at the end; click yourself when you need to see each step.
 - **A covered window can need to be shown once.** A web page or an app such as VS Code draws nothing while it's covered
   or off screen, so a page that hasn't been drawn can't be read. You get `page_not_drawn`, or a window marked `Incomplete: a
   web page may be missing`. Reading the window pressed nothing, but an action before it may have landed: don't repeat it
-  until you've looked. What you don't see may still be there. Ask your person to bring the window to the front for a
-  second, then take a new snapshot: after that it can be read while covered. A goal stops with `stuck` and says the same.
+  until you've looked. What you don't see may still be there. For `a web page may be missing`, take a new snapshot first:
+  a page in sight may still be loading. Still missing, or `page_not_drawn`: ask your person to bring the window to the
+  front for a second, then look again: after that it can be read while covered. A goal stops with `stuck` and says the same.
 
 ## Rules
 
