@@ -18,7 +18,8 @@ has it. **One step is one call:** you act, and the same answer says what changed
 
 **Finder on macOS: no `find`, `--wait-for` or `--wait-for-gone`.** They read every file in a folder, which can use up the
 Mac's memory, so they answer `FINDER_OFF`, with nothing done. Snapshots, clicks and `wait --text` work, on what's on
-screen. For files themselves the shell is faster (`ls`, `find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a
+screen. In column view a snapshot doesn't show which file is selected. For files themselves the shell is faster (`ls`,
+`find`, `cp`, `mv`, `open`). **Always name the app, window or ref:** a
 `find` without one searches whichever app is in front, so it's refused too.
 
 ## When a person wants to watch, open the screen pane first
