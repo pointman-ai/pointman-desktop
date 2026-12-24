@@ -260,6 +260,10 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
         );
     }
     let agent = cli::agent_id(job.params["agent"].as_str());
+    let mut looks = lock(&x.looks);
+    looks.open(&x.h.machine(), x.state().join("last-look"));
+    let args = looks.full(&agent, &args);
+    drop(looks);
     let label = cli::label(&agent, job.params["doing"].as_str());
     let timeout = Duration::from_secs(job.params["timeout"].as_u64().unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT));
     Ok(Asked { args, headed, agent, label, timeout })
@@ -375,6 +379,7 @@ fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     for r in env["data"]["results"].as_array().into_iter().flatten() {
         looks.keep(&asked.agent, &[], &r["data"], true);
     }
+    let text = looks.short(&asked.agent, text);
     drop(looks);
     let mut out = json!({"ok": env["ok"], "text": text, "machine": x.h.machine()});
     if env["ok"] != true {

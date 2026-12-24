@@ -79,6 +79,10 @@ a call (`session_ended`), the extension starts a new one and runs the call once 
 agent-desktop holds an action until its cursor has arrived, so the extension gives cursors the shortest travel it
 allows (30 ms). A call that only reads (`snapshot`, `find`, `list-*`) sets no label: no cursor moves for it.
 
+Agents get a snapshot's refs under a short name (`mk3:e16`), turned back into agent-desktop's own before it runs. The
+letters stand for the machine, and the number goes on across restarts (`last-look` in the state folder), so a ref from
+another machine or an older snapshot is refused.
+
 agent-desktop keeps its state (snapshots' refs, sessions) in the extension's state folder (`home/`, mode 0700, as
 it requires). The node's own `AGENT_DESKTOP_*` variables never reach it.
 

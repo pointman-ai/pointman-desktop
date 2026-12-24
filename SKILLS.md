@@ -46,12 +46,12 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 1. **Look once:** `["snapshot", "--app", "<App>"]`. You get a line an element, and how to write its ref:
 
    ```
-   TextEdit, Notes.rtf (w-12). Refs: @s8f3k2p9:e1 for e1.
+   TextEdit, Notes.rtf (w-12). Refs: mk3:e1 for e1.
    toolbar
     e1 checkbox bold
    e8 textfield = Lunch at 1
    ```
-2. **Act on a ref:** `["click", "@s8f3k2p9:e8"]`, `["type", "<ref>", "text"]`, `["set-value", "<ref>", "text"]`,
+2. **Act on a ref:** `["click", "mk3:e8"]`, `["type", "<ref>", "text"]`, `["set-value", "<ref>", "text"]`,
    `["toggle", "<ref>"]`, `["select", "<ref>", "Option"]`, `["scroll", "<ref>", "--direction", "down"]`,
    `["press", "cmd+s", "--app", "TextEdit"]`, `["launch", "TextEdit"]`.
 3. **Read what changed in the same answer:** `-` lines are gone, `+` lines are new, with the new snapshot's refs. Every
