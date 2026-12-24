@@ -168,3 +168,30 @@ fn signs_in_with_a_saved_login() {
     let kept = std::process::Command::new("grep").args(["-rlF", secret]).arg(node.state_dir_path()).output().unwrap();
     assert!(kept.stdout.is_empty(), "the password is kept in {}", String::from_utf8_lossy(&kept.stdout));
 }
+
+/// Ordinary text in one field of a window already open in the background, macOS only: `FILL_APP`, `FILL_WINDOW` (its
+/// title) and `FILL_FIELD` (the field's name).
+#[test]
+#[ignore]
+fn fills_a_plain_field() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} isn't set"));
+    let (app, window, field) = (var("FILL_APP"), var("FILL_WINDOW"), var("FILL_FIELD"));
+    let node = StandIn::new(env!("CARGO_MANIFEST_DIR"))
+        .binary(env!("CARGO_BIN_EXE_desktop"))
+        .settings(json!({"cursor": false}))
+        .machine("live")
+        .start()
+        .unwrap();
+    let p = json!({"goal": format!("The field {field} holds exactly 'Ada Byron'"), "app": app, "window": window,
+        "agent": "live", "max_seconds": 60});
+    let r = node.run_timeout("desktop.operate", p, std::time::Duration::from_secs(90)).unwrap().result;
+    println!("{r:#}");
+    let list = node.run("desktop.run", json!({"args": ["list-windows", "--app", app]})).unwrap().result;
+    let id = list["data"].as_array().unwrap().iter().find(|w| w["title"] == window.as_str()).unwrap()["id"].clone();
+    let page = node.run("desktop.step", json!({"args": ["snapshot", "--window-id", id]})).unwrap().result;
+    println!("{}", page["text"]);
+    assert_eq!(r["state"], "done", "{r}");
+    let first = r["steps"][0]["did"][0].as_str().unwrap_or_default();
+    assert!(first.starts_with("set "), "it landed the first time: {r}");
+    assert!(page["text"].as_str().unwrap().contains(&format!("{field} = Ada Byron")), "{page}");
+}

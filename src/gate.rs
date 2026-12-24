@@ -93,6 +93,8 @@ pub struct Target {
     pub row: bool,
     /// It's in a row that nothing read here tells from another row.
     pub unknown: bool,
+    /// It's in a web page.
+    pub web: bool,
     /// What's selected in the window, for a button outside the rows: a toolbar's Delete is to that.
     pub selected: Arc<[String]>,
     /// All there is around it, as one number: a yes is off when it changes. In a row, that's the row. Elsewhere it's
@@ -353,6 +355,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 page,
                 row: around.row,
                 unknown: around.unknown,
+                web: path.iter().any(|p| p["role"] == "webarea"),
                 selected: chosen,
                 around: print,
             });
@@ -855,6 +858,7 @@ mod tests {
             page: false,
             row: false,
             unknown: false,
+            web: false,
             selected: Arc::new([]),
             around: 0,
         }
