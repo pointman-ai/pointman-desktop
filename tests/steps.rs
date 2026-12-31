@@ -6,6 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use desktop::gate::{Allow, Pending};
+use desktop::kept::Kept;
 use desktop::operator::{self, Desk, End, Goal, Mind, Report};
 use desktop::script::Step;
 use serde_json::{json, Value};
@@ -33,6 +34,8 @@ struct Page {
     unsure: bool,
     /// The email switch is there twice, the second at the bottom.
     twice: bool,
+    /// Every step that would be kept.
+    kept: Vec<Kept>,
     /// Every action that reached the window, by name.
     acts: Vec<String>,
 }
@@ -130,6 +133,12 @@ impl Desk for Page {
         Ok(())
     }
     fn progress(&self, _: &str) {}
+    fn keeps(&self) -> bool {
+        true
+    }
+    fn keep(&mut self, all: Vec<Kept>) {
+        self.kept.extend(all);
+    }
 }
 
 /// The model: replies in order, and what it was shown.
@@ -454,6 +463,65 @@ fn a_yes_to_what_the_model_did_first_leaves_the_step_to_do() {
     let (r, shown) = run_with(&mut page, steps, vec![pick], Some(*p));
     assert!(matches!(r.end, End::Done { .. }) && shown.len() == 1, "{:?} {shown:?}", r.end);
     assert_eq!(page.acts, ["delete", "weekly", "save"]);
+}
+
+/// Each kept step: which, who picked, verb, what came of it, and why it wasn't clear.
+fn kept(page: &Page) -> Vec<(usize, &str, &str, &str, &str)> {
+    let all = page.kept.iter();
+    all.map(|k| (k.step.unwrap_or(0), k.by, k.verb.as_str(), k.result, k.unclear.unwrap_or(""))).collect()
+}
+
+#[test]
+fn a_kept_step_worked_only_when_a_check_said_so() {
+    let mut page = Page::default();
+    run(&mut page, whole(), vec![]);
+    let all =
+        [(1, "code", "set", "worked", ""), (2, "code", "click", "worked", ""), (3, "code", "click", "worked", "")];
+    assert_eq!(kept(&page), all);
+    assert_eq!(page.kept[1].want.as_deref(), Some("check: Email summaries"));
+
+    // so already, and one nothing says what to look for after: the model says it's done, which isn't a check
+    let mut page = Page { weekly: true, ..Default::default() };
+    let steps = json!([{"do": "check", "name": "Email summaries"}, {"do": "click", "name": "Save changes"}]);
+    run(&mut page, steps, vec![json!({"prose": 1}), json!({"done": true, "summary": "Saved"})]);
+    let model = operator::MODEL;
+    let all = [
+        (1, "code", "check", "already", ""),
+        (2, "code", "click", "unknown", ""),
+        (0, model, "reply", "refused", ""),
+        (0, model, "done", "unknown", ""),
+    ];
+    assert_eq!(kept(&page), all);
+
+    let mut page = Page { late: 99, ..Default::default() };
+    run(&mut page, whole(), vec![json!({"stuck": "it isn't saved"})]);
+    assert_eq!(kept(&page)[2..], [(3, "code", "click", "failed", ""), (3, model, "stop", "stopped", "not_confirmed")]);
+}
+
+#[test]
+fn an_unclear_step_is_kept_with_why_and_who_settled_it() {
+    let model = operator::MODEL;
+    let mut page = Page::default();
+    let steps = json!([{"do": "check", "about": "the weekly mail", "after": {"checked": true}}]);
+    let wrong = json!({"pick": ["Sounds", operator::code(1)]});
+    run(&mut page, steps, vec![wrong, json!({"pick": ["Email summaries", operator::code(1)]})]);
+    let all = [(1, model, "check", "refused", "described"), (1, model, "click", "worked", "described")];
+    assert_eq!(kept(&page), all);
+    assert_eq!(page.kept[1].want.as_deref(), Some("check: the weekly mail"));
+
+    // a stop for a yes, then the yes
+    let mut page = Page::default();
+    let steps = json!([{"do": "click", "name": "Details"}, {"do": "check", "name": "Email summaries", "after": {"checked": true}}]);
+    let (r, _) = run(&mut page, steps.clone(), vec![json!({"pick": ["Details", operator::code(4)]})]);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    run_with(&mut page, steps, vec![json!({"skip": "it opened"})], Some(*p));
+    let all = [
+        (1, model, "click", "asked", "several"),
+        (1, "person", "click", "unknown", ""),
+        (1, model, "click", "skipped", "not_confirmed"),
+        (2, "code", "click", "worked", ""),
+    ];
+    assert_eq!(kept(&page), all);
 }
 
 #[test]

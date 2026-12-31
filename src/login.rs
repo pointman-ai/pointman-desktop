@@ -94,6 +94,11 @@ impl Login {
         self.vars.contains_key(name) && !self.plain.contains(name)
     }
 
+    /// Every hidden value, to blank.
+    pub fn secrets(&self) -> Vec<String> {
+        self.vars.iter().filter(|(n, _)| self.hidden(n)).map(|(_, v)| v.clone()).collect()
+    }
+
     pub fn names(&self) -> Vec<&str> {
         self.vars.keys().filter(|n| *n != "URL").map(String::as_str).collect()
     }

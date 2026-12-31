@@ -3,11 +3,12 @@
 //! and `session` finds what a Linux desktop's programs need that the node's service doesn't have. `outline` is an
 //! answer as short text for an agent, and `looks` what each agent last saw, to answer only what changed. `operator`
 //! works at a goal by itself, `script` does the steps it was given, and `gate` is what it may do without asking. `login` is a saved login, typed without
-//! anyone seeing it.
+//! anyone seeing it. `kept` writes each step down, where its person turned that on.
 
 pub mod cli;
 pub mod gate;
 pub mod install;
+pub mod kept;
 pub mod login;
 pub mod looks;
 pub mod operator;

@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ const GONE: usize = 10;
 /// The elements whose value is what someone put in them, not which element it is.
 const INPUTS: [&str; 4] = ["textfield", "combobox", "slider", "incrementor"];
 /// The commands that change something, so are followed by a look.
-const ACTS: [&str; 24] = [
+pub const ACTS: [&str; 24] = [
     "click",
     "double-click",
     "triple-click",
@@ -49,6 +50,23 @@ const ACTS: [&str; 24] = [
     "batch",
 ];
 
+/// The commands that write a text.
+pub const TYPES: [&str; 2] = ["type", "set-value"];
+/// Their flags that have a value.
+const VALUED: [&str; 11] = [
+    "--timeout-ms",
+    "--interval-ms",
+    "--only-on",
+    "--screenshot",
+    "--session",
+    "--agent-id",
+    "--trace",
+    "-w",
+    "--wait-for",
+    "--wait-for-gone",
+    "--wait-timeout",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub agent: String,
@@ -64,6 +82,8 @@ pub struct Look {
     pub shown: bool,
     /// Something was done in its app since.
     old: bool,
+    /// What agent-desktop answered, while steps are kept.
+    raw: Option<Arc<str>>,
 }
 
 /// Where a ref from an earlier look is now.
@@ -85,6 +105,8 @@ pub struct Looks {
     last: u64,
     /// Keeps `last`: a name given before a restart, or by another copy of this, never names another look.
     file: Option<PathBuf>,
+    /// Steps are being kept: each look whole, for the one that acts on it.
+    pub whole: bool,
 }
 
 impl Looks {
@@ -145,6 +167,7 @@ impl Looks {
             lines: outline::lines(data),
             shown,
             old: false,
+            raw: self.whole.then(|| whole(args, data)),
         });
         if self.kept.len() > KEPT {
             self.kept.pop_front();
@@ -203,6 +226,14 @@ impl Looks {
         self.kept.iter().rev().find(has).or_else(last).cloned()
     }
 
+    /// The look the ref in `args` came from, else the agent's last at their `--app`, as agent-desktop answered it.
+    pub fn raw(&self, agent: &str, args: &[String], at: Option<&str>) -> Option<Arc<str>> {
+        let Some(at) = at else { return self.of(agent, args)?.raw };
+        // looks at parts of a window share its snapshot
+        let quoted = format!("\"{at}\"");
+        self.kept.iter().rev().filter_map(|l| l.raw.as_ref()).find(|r| r.contains(&quoted)).cloned()
+    }
+
     /// What `agent` last saw of `window`, looking the same way.
     pub fn before(&self, agent: &str, window: &str, how: &[String]) -> Option<Vec<Line>> {
         let same = |l: &&Look| l.agent == agent && l.window == window && l.how == how && l.shown && !l.lines.is_empty();
@@ -255,6 +286,22 @@ pub fn refs(args: &[String]) -> Vec<String> {
     out
 }
 
+/// The text in the `words` after `type` or `set-value`, without its ref `at` and the flags.
+pub fn typed<'a>(words: &[&'a str], at: Option<&str>) -> Vec<&'a str> {
+    let (mut out, mut words) = (Vec::new(), words.iter().copied());
+    while let Some(w) = words.next() {
+        if w == "--" {
+            out.extend(words.by_ref());
+        } else if VALUED.contains(&w) {
+            words.next();
+        } else if !w.starts_with("--") {
+            out.push(w);
+        }
+    }
+    out.retain(|w| Some(*w) != at);
+    out
+}
+
 /// `args` with each ref in `to` in place of its older one.
 pub fn with_refs(args: &[String], to: &HashMap<String, String>) -> Vec<String> {
     let new = |r: &str| to.get(r).cloned().unwrap_or_else(|| r.to_string());
@@ -288,6 +335,14 @@ fn is_ref(s: &str) -> bool {
         // a short one: two letters and a number
         None => id.is_char_boundary(2) && id[..2].chars().all(|c| c.is_ascii_lowercase()) && number(&id[2..]),
     }
+}
+
+/// `data` as text. A `find`'s doesn't say its app, but its `args` do.
+fn whole(args: &[String], data: &Value) -> Arc<str> {
+    let Some(app) = flag(args, "--app").filter(|_| data["app"].is_null()) else { return data.to_string().into() };
+    let mut data = data.clone();
+    data["app"] = app.into();
+    data.to_string().into()
 }
 
 /// Of a snapshot's args, those that say how it looks.
@@ -533,6 +588,14 @@ pub fn after(before: Option<&[Line]>, data: &Value, max: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_typed_text_is_told_from_flags() {
+        let of = |words: &[&'static str]| typed(words, Some("@s1:e2"));
+        assert_eq!(of(&["@s1:e2", "hunter2", "--wait-for", "button:Done", "--headed"]), ["hunter2"]);
+        assert_eq!(of(&["--timeout-ms", "50", "@s1:e2", "--", "--hunter2"]), ["--hunter2"]);
+        assert_eq!(of(&["@s1:e2", "--timeout-ms=50", "two words"]), ["two words"]);
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

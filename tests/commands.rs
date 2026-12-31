@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::*;
 use desktop::looks::mark;
-use pointman_extension::testing::{Done, RunOptions};
-use serde_json::json;
+use pointman_extension::testing::{Done, RunOptions, StandIn};
+use serde_json::{json, Value};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -351,6 +351,126 @@ fn status_and_health_say_what_it_may_do() {
     } else {
         assert_ne!(access["state"], "STATE_OK", "{access}");
     }
+}
+
+/// The steps kept so far, once there are `n`: they're written on a thread of their own.
+fn kept(node: &StandIn, n: usize) -> Vec<Value> {
+    let dir = node.state_dir_path().join("steps");
+    for _ in 0..100 {
+        let files = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        let text: String = files.map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
+        if text.ends_with('\n') && text.lines().count() >= n {
+            return text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no {n} steps in {}", dir.display());
+}
+
+#[test]
+fn a_step_is_kept_only_where_its_person_said_so() {
+    let fake = Fake::new();
+    let step = |node: &StandIn, args: Value| {
+        node.run("desktop.step", json!({"args": args, "agent": "a", "doing": "going back"})).unwrap()
+    };
+    let off = node(&fake, json!({}));
+    step(&off, json!(["snapshot", "--app", "TextEdit"]));
+    step(&off, json!(["click", "@s1:e1"]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!off.state_dir_path().join("steps").exists(), "it's off unless it's turned on");
+
+    let fake = Fake::new();
+    let on = node(&fake, json!({"keep_steps": true}));
+    step(&on, json!(["snapshot", "--app", "TextEdit"]));
+    step(&on, json!(["click", "@s1:e1"]));
+    let batch = r#"[{"command":"click","args":{"ref_id":"@s2:e2"}}]"#;
+    on.run("desktop.run", json!({"args": ["batch", batch], "agent": "b"})).unwrap();
+    step(&on, json!(["click", "@s9:e1"]));
+    let all = kept(&on, 3);
+    let k = &all[0];
+    assert_eq!(
+        (&k["want"], &k["verb"], &k["by"], &k["agent"]),
+        (&json!("going back"), &json!("click"), &json!("agent"), &json!("a"))
+    );
+    assert_eq!((&k["app"], &k["window"], &k["result"]), (&json!("TextEdit"), &json!("Downloads"), &json!("unknown")));
+    assert_eq!(
+        k["options"],
+        json!([{"id": k["pick"], "role": "button", "name": "Back", "in": [], "value": "", "state": []}])
+    );
+    // from the look after the click, by another command
+    assert_eq!((&all[1]["agent"], &all[1]["options"][1]["id"]), (&json!("b"), &all[1]["pick"]));
+    // one that was never seen: nothing was done, and what there was to pick from isn't known
+    assert_eq!(
+        (&all[2]["result"], &all[2]["options"], &all[2]["pick"]),
+        (&json!("refused"), &Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn an_app_or_a_key_isnt_blanked_in_the_next_lines() {
+    for (first, doing) in [
+        (json!(["launch", "TextEdit"]), "opening TextEdit"),
+        (json!(["press", "Back", "--app", "TextEdit"]), "going Back"),
+    ] {
+        let fake = Fake::new();
+        let node = node(&fake, json!({"keep_steps": true}));
+        for args in [first, json!(["snapshot", "--app", "TextEdit"]), json!(["click", "@s1:e1"])] {
+            node.run("desktop.step", json!({"args": args, "agent": "a", "doing": doing})).unwrap();
+        }
+        let last = &kept(&node, 2)[1];
+        assert_eq!((&last["app"], &last["want"]), (&json!("TextEdit"), &json!(doing)));
+        assert_eq!(last["options"][0]["name"], "Back");
+    }
+}
+
+#[test]
+fn a_text_typed_into_who_knows_what_is_blanked() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({"keep_steps": true}));
+    let batch = r#"[{"command":"type","args":{"ref_id":"@s9:e2","text":"hunter4"}}]"#;
+    for args in [
+        json!(["set-value", "@s9:e1", "hunter2"]),
+        json!(["type", "@s9:e1", "--", "--hunter3"]),
+        json!(["batch", batch]),
+    ] {
+        let p = json!({"args": args, "agent": "a", "doing": "typing hunter2 --hunter3 hunter4"});
+        node.run("desktop.run", p).unwrap();
+    }
+    let all = kept(&node, 3);
+    assert_eq!(all[2]["want"], "typing *** *** ***");
+}
+
+#[test]
+fn a_file_that_cant_be_written_fails_no_step() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({"keep_steps": true}));
+    std::fs::write(node.state_dir_path().join("steps"), "in the way").unwrap();
+    for args in [json!(["snapshot", "--app", "TextEdit"]), json!(["click", "@s1:e1"]), json!(["click", "@s2:e1"])] {
+        assert_eq!(node.run("desktop.step", json!({"args": args, "agent": "a"})).unwrap().result["ok"], true);
+    }
+}
+
+#[test]
+fn a_saved_logins_values_are_never_kept() {
+    let fake = Fake::new();
+    std::fs::write(fake.dir.path().join("secure"), "").unwrap();
+    let record = json!({"kind": "env", "plain": ["URL", "EMAIL"],
+        "vars": {"URL": "https://shop.example/login", "EMAIL": "bot", "PASSWORD": "hunter2pass"}});
+    let node = node_with(&fake, json!({"keep_steps": true}), &[("desktop.shop", &record.to_string())]);
+    let step = |args: Value, login: Option<&str>| {
+        let p = json!({"args": args, "agent": "a", "login": login, "doing": "typing hunter2pass"});
+        node.run("desktop.step", p).unwrap();
+    };
+    step(json!(["snapshot", "--app", "TextEdit"]), Some("shop"));
+    step(json!(["set-value", "@s1:e1", "{{PASSWORD}}"]), Some("shop"));
+    // a page that shows it, read and pressed without the login
+    fake.list("hunter2pass Bob");
+    step(json!(["snapshot", "--app", "TextEdit"]), None);
+    step(json!(["click", "@l1:e1"]), None);
+    let all = kept(&node, 2);
+    let text = json!(all).to_string();
+    assert!(!text.contains("hunter2") && text.contains("typing ***"), "{text}");
+    assert_eq!(all[1]["options"][0]["in"][0], "***");
 }
 
 #[test]
