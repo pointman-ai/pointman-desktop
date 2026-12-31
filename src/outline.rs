@@ -110,6 +110,17 @@ fn plain(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether two texts are the same to a reader (`plain`).
+pub fn same_words(a: &str, b: &str) -> bool {
+    plain(a) == plain(b)
+}
+
+/// Whether `s` begins with the whole words of `start`.
+pub fn starts_with(s: &str, start: &str) -> bool {
+    let (s, start) = (plain(s), plain(start));
+    s.strip_prefix(&start).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+}
+
 fn words(v: &Value) -> String {
     match v {
         Value::Null => String::new(),

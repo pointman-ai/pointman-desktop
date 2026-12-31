@@ -19,22 +19,25 @@ use crate::cli::{clip, summary};
 use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
 use crate::login::Login;
 use crate::outline::{self, Line};
+use crate::script::{self, Place, Pressed, Ran, Script};
 
 pub const MODEL: &str = "claude-sonnet-5-6";
 /// A window as the model reads it, in characters; `more` shows the next look this many times longer.
-const SHOWN: usize = 6000;
-const MORE: usize = 5;
+pub(crate) const SHOWN: usize = 6000;
+pub(crate) const MORE: usize = 5;
 /// Actions taken from one reply.
 const BATCH: usize = 8;
 /// Replies in a row that changed nothing in the window: it's stuck.
 const IDLE: usize = 3;
 /// After actions that show nothing yet, the window is read again this many times, this far apart.
-const LOOKS: usize = 3;
-const SETTLE: Duration = Duration::from_millis(150);
+pub(crate) const LOOKS: usize = 3;
+pub(crate) const SETTLE: Duration = Duration::from_millis(150);
 /// What an action did shows in its window a moment after it's done.
 const LANDS: Duration = Duration::from_millis(100);
+/// A look this new is still the one just before an action.
+const FRESH: Duration = Duration::from_millis(50);
 /// How long a site gets to take a sign-in before its form still being there counts.
-const SIGNS_IN: Duration = Duration::from_secs(5);
+pub(crate) const SIGNS_IN: Duration = Duration::from_secs(5);
 
 const RULES: &str = r#"You operate one window of a desktop app to reach a goal. Each turn you get its elements, one a line: ref, role, name, = value, [states]. Indented elements are inside the one above.
 Reply with ONLY a JSON object, no prose, no code fence:
@@ -77,6 +80,8 @@ pub struct Goal {
     pub allow: Vec<Allow>,
     pub max_steps: usize,
     pub login: Option<Login>,
+    /// How to reach it, when the call says: done one by one, without the model where the window is as they say.
+    pub steps: Vec<script::Step>,
 }
 
 /// How it ended.
@@ -88,9 +93,13 @@ pub enum End {
     Limit(String),
 }
 
-/// One reply and what it took, for the answer and the benchmark.
+/// One reply, or one of the call's steps, and what it took, for the answer and the benchmark.
 #[derive(Debug, Default)]
 pub struct Step {
+    /// Which of the call's steps, from 1.
+    pub script: Option<usize>,
+    /// Who settled that one: `code` or `model`.
+    pub by: &'static str,
     pub think_ms: u128,
     pub act_ms: u128,
     pub look_ms: u128,
@@ -105,15 +114,17 @@ pub struct Report {
     pub changed: Vec<String>,
 }
 
-struct Seen {
-    lines: Vec<Line>,
+pub(crate) struct Seen {
+    pub lines: Vec<Line>,
     /// `lines` as the model reads them: each ref a `code`.
-    coded: Vec<Line>,
-    targets: Vec<Target>,
+    pub coded: Vec<Line>,
+    pub targets: Vec<Target>,
     snapshot: String,
     head: String,
     /// agent-desktop read all of it, so what isn't here isn't in the window.
-    whole: bool,
+    pub whole: bool,
+    /// When it had been read.
+    at: Instant,
 }
 
 /// The `i`th ref the model is given. `e8` beside a key called 9 was taken for the 8, so these have no digits, spell
@@ -169,16 +180,27 @@ pub fn window(desk: &mut dyn Desk, app: &str, title: Option<&str>) -> anyhow::Re
 }
 
 /// Why a look gave nothing to go by.
-struct Unread {
-    why: String,
+pub(crate) struct Unread {
+    pub why: String,
     /// The window's page hasn't been drawn, so nothing says what is or isn't there: only showing it helps.
     undrawn: bool,
 }
 
 /// An incomplete reading that may lack the whole page is no reading: the model would take what it isn't shown for
 /// something that isn't there.
-fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>> {
-    let env = desk.call(&words(&["snapshot", "--compact", "--window-id", &goal.window]))?;
+pub(crate) fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>> {
+    read_window(desk, goal, &[])
+}
+
+/// The same, with where each element is on screen.
+pub(crate) fn look_where(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>> {
+    read_window(desk, goal, &["--include-bounds"])
+}
+
+fn read_window(desk: &mut dyn Desk, goal: &Goal, more: &[&str]) -> anyhow::Result<Result<Seen, Unread>> {
+    let mut args = words(&["snapshot", "--compact", "--window-id", &goal.window]);
+    args.extend(words(more));
+    let env = desk.call(&args)?;
     if env["ok"] != true {
         let undrawn = env["error"]["details"]["kind"] == "page_not_drawn";
         return Ok(Err(Unread { why: if undrawn { unshown(goal) } else { summary(&env) }, undrawn }));
@@ -194,6 +216,7 @@ fn look(desk: &mut dyn Desk, goal: &Goal) -> anyhow::Result<Result<Seen, Unread>
         targets: gate::targets(d),
         snapshot: d["snapshot_id"].as_str().unwrap_or_default().to_string(),
         head: outline::title(d),
+        at: Instant::now(),
         whole: d["complete"] != false && d["truncated"] != true,
     }))
 }
@@ -217,7 +240,7 @@ fn no_page(goal: &Goal) -> String {
 
 impl Seen {
     /// Where the element on line `i` is among the targets.
-    fn target(&self, i: usize) -> Option<usize> {
+    pub(crate) fn target(&self, i: usize) -> Option<usize> {
         let at = self.lines[i].at.as_ref()?;
         let whole = if at.contains(':') { at.clone() } else { format!("@{}:{at}", self.snapshot) };
         self.targets.iter().position(|t| t.ref_id == whole)
@@ -226,7 +249,7 @@ impl Seen {
 
 /// The window as the model reads it. The outline puts a field's text on one line and cuts it, so a field with several
 /// lines, or a long one, is shown again as it is: quoted, so its lines can't pass for elements.
-fn shown(seen: &Seen, max: usize) -> String {
+pub(crate) fn shown(seen: &Seen, max: usize) -> String {
     let mut s = format!("{}\n{}", seen.head, outline::fit(&seen.coded, max));
     for (i, l) in seen.coded.iter().enumerate() {
         let (Some(at), Some(t)) = (&l.at, seen.target(i).map(|t| &seen.targets[t])) else { continue };
@@ -273,7 +296,7 @@ fn planned(next: &[Action]) -> String {
 }
 
 /// The reply's actions, read strictly.
-fn actions(reply: &Value) -> Result<Vec<Action>, String> {
+pub(crate) fn actions(reply: &Value) -> Result<Vec<Action>, String> {
     let Some(list) = reply["actions"].as_array() else {
         return Err("reply with actions, done or stuck".into());
     };
@@ -295,10 +318,10 @@ fn actions(reply: &Value) -> Result<Vec<Action>, String> {
         .collect()
 }
 
-const NOT_SIGNED_IN: &str = "the login was typed and sent once, but the form is still there, so it isn't \
+pub(crate) const NOT_SIGNED_IN: &str = "the login was typed and sent once, but the form is still there, so it isn't \
                              signed in as far as the window shows. Look at the window for what the site says";
 
-enum Did {
+pub(crate) enum Did {
     Ok,
     /// Not done: the rest of the batch is dropped, and the model hears why.
     Not(String),
@@ -309,18 +332,28 @@ enum Did {
     Unshown(String),
 }
 
-struct Loop<'a> {
-    desk: &'a mut dyn Desk,
-    goal: &'a Goal,
+pub(crate) struct Loop<'a> {
+    pub desk: &'a mut dyn Desk,
+    pub goal: &'a Goal,
     /// Every action done, those before a pause too.
-    done: Vec<Done>,
+    pub done: Vec<Done>,
 }
 
 impl Loop<'_> {
     /// The window may have changed since the model saw it, by an earlier action of the same reply or by itself, and
     /// an app that reuses its rows gives an old ref to another row (agent-desktop checks its role, not its name). So
     /// each action is found again in a look taken just before it, checked there, and done with that look's ref.
-    fn act(&mut self, a: &Action, seen: &Seen) -> anyhow::Result<Did> {
+    pub fn act(&mut self, a: &Action, seen: &Seen) -> anyhow::Result<Did> {
+        self.act_in(a, seen, false)
+    }
+
+    /// `act` for one that was picked from `seen` as soon as it was read: that look is the one just before it. When
+    /// more time has passed since, there's another.
+    pub fn act_now(&mut self, a: &Action, seen: &Seen) -> anyhow::Result<Did> {
+        self.act_in(a, seen, seen.at.elapsed() < FRESH)
+    }
+
+    fn act_in(&mut self, a: &Action, seen: &Seen, fresh: bool) -> anyhow::Result<Did> {
         let line = seen.coded.iter().position(|l| l.at.as_deref() == Some(&a.at));
         let Some((line, i)) = line.and_then(|l| Some((l, seen.target(l)?))) else {
             return Ok(Did::Not(format!("{} isn't on the latest screen", clip(&a.at, 40))));
@@ -332,10 +365,16 @@ impl Loop<'_> {
             return Ok(Did::Not(format!("nothing was done, because {} is {is}, not {not}", a.at)));
         }
         let t = &seen.targets[i];
-        let now = match look(self.desk, self.goal)? {
-            Ok(now) => now,
-            Err(e) if e.undrawn => return Ok(Did::Unshown(e.why)),
-            Err(e) => return Ok(Did::Not(e.why)),
+        let again;
+        let now = if fresh {
+            seen
+        } else {
+            again = match look(self.desk, self.goal)? {
+                Ok(now) => now,
+                Err(e) if e.undrawn => return Ok(Did::Unshown(e.why)),
+                Err(e) => return Ok(Did::Not(e.why)),
+            };
+            &again
         };
         // nothing moved: it's where it was, even among others just like it
         let found = if now.lines == seen.lines {
@@ -366,7 +405,7 @@ impl Loop<'_> {
             Verdict::Setting if !now.whole => {
                 pause("it's a setting, but the window couldn't be read whole, so what it does isn't known".into())
             }
-            Verdict::Run | Verdict::Allowed | Verdict::Setting => self.run(a, &t, &now),
+            Verdict::Run | Verdict::Allowed | Verdict::Setting => self.run(a, &t, now),
             Verdict::Refuse(why) => Ok(Did::Not(format!("{} is refused: {why}", said(a, &t)))),
             Verdict::Ask(why) => pause(why),
         }
@@ -397,12 +436,12 @@ impl Loop<'_> {
     }
 
     /// Something was pressed after the login's password was typed, and the field it's in is still in `seen`.
-    fn still_signing_in(&self, seen: &Seen) -> bool {
+    pub fn still_signing_in(&self, seen: &Seen) -> bool {
         self.goal.login.as_ref().is_some_and(|l| gate::still_signing_in(&self.done, &seen.targets, l))
     }
 
     /// The window after some actions: read again a little later while nothing shows.
-    fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, Unread>, bool)> {
+    pub fn settle(&mut self, before: &[Line]) -> anyhow::Result<(Result<Seen, Unread>, bool)> {
         thread::sleep(LANDS);
         let just_pressed = self.done.last().is_some_and(gate::pressed);
         let by = Instant::now() + if just_pressed { SIGNS_IN } else { Duration::ZERO };
@@ -455,7 +494,10 @@ fn work(
         Ok(s) => s,
         Err(e) => return end(End::Stuck(e.why), steps),
     };
+    let mut place = Place { step: 0, itself: false, from: 0 };
+    let mut pressed = None;
     if let Some(p) = yes {
+        place = p.place.unwrap_or(place);
         let at = Instant::now();
         let t = match p.still(&seen.targets) {
             Ok(t) => t,
@@ -482,6 +524,9 @@ fn work(
                 note = format!("The person agreed to this, and it's done, once: {did}.\n{}", planned(&p.next));
             }
         }
+        if place.itself {
+            pressed = lp.done.last().map(|d| Pressed { target: d.target.clone(), was: d.was.clone() });
+        }
         let mut step = Step { act_ms: at.elapsed().as_millis(), ..Default::default() };
         step.did.push(said(&p.action, &t));
         steps.push(step);
@@ -501,6 +546,16 @@ fn work(
     });
     note = format!("Goal: {}\n{}{note}", goal.goal, login.unwrap_or_default());
     let (mut idle, mut max, mut replies) = (0, SHOWN, 0);
+    if !goal.steps.is_empty() {
+        let mut script = Script { lp, mind, until, replies: goal.max_steps, steps: Vec::new(), shown: None };
+        let ran = script.run(&mut seen, place, pressed)?;
+        steps.append(&mut script.steps);
+        replies = goal.max_steps - script.replies;
+        match ran {
+            Ran::End(e) => return end(e, steps),
+            Ran::Look(told) => note.push_str(&told),
+        }
+    }
     loop {
         lp.desk.check()?;
         if replies >= goal.max_steps {

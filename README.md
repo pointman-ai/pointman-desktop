@@ -43,7 +43,7 @@ Under Hyprland, these work: listing apps and windows, snapshots, `click`, `type`
 |---|---|---|
 | `desktop.run` | `args`, `agent?`, `doing?`, `headed?`, `timeout?` | `agent-desktop <args>` on this machine; its JSON envelope back, with `text` (a line about it) and `machine` |
 | `desktop.step` | the same, `max?`, `login?` | The same command answered as short text: a window as one line an element (`e12 button Back`), folded to `max` characters (3,600). An action's answer says what it changed in its window. Agents on this machine have it as the `desktop_run` tool, answered in the same call |
-| `desktop.operate` | `goal`, `app`, `window?`, `allow?`, `login?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
+| `desktop.operate` | `goal`, `app`, `window?`, `steps?`, `allow?`, `login?`, `agent?`, `max_steps?`, `max_seconds?`, `resume?` | Works at a goal in one window by itself, on this machine: looks, has Claude (Sonnet, with this machine's own Claude Code sign-in and no tools) pick the next actions, checks each in code, does them. Answers `done` with what's on screen, `stuck`, `limit`, or `needs_approval` with the exact action. The `desktop_operate` tool is the same |
 | `desktop.add` | `name?` | The form that saves a login (`desktop.<name>` in the vault) |
 | `desktop.status` | | agent-desktop's version, platform and permissions here |
 

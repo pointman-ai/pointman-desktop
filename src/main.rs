@@ -16,6 +16,7 @@ use desktop::cli::{self, Call};
 use desktop::login::{self, Login};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
+use desktop::script;
 use desktop::{gate, install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
@@ -593,6 +594,31 @@ impl operator::Desk for Hands<'_> {
     }
 }
 
+/// The model, started when it's first asked: steps that go as they say never need it.
+struct Later<F, M> {
+    start: F,
+    mind: Option<M>,
+}
+
+impl<M: operator::Mind, F: Fn() -> anyhow::Result<M>> Later<F, M> {
+    fn ready(&mut self) -> anyhow::Result<&mut M> {
+        if self.mind.is_none() {
+            self.mind = Some((self.start)()?);
+        }
+        self.mind.as_mut().context("the model isn't there")
+    }
+}
+
+impl<M: operator::Mind, F: Fn() -> anyhow::Result<M>> operator::Mind for Later<F, M> {
+    fn next(&mut self, shown: &str) -> anyhow::Result<Value> {
+        self.ready()?.next(shown)
+    }
+
+    fn cost(&self) -> Option<f64> {
+        self.mind.as_ref().and_then(|m| m.cost())
+    }
+}
+
 /// desktop.operate: a goal in one window, worked at here until it's done, stuck, or needs a yes.
 fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let started = Instant::now();
@@ -627,9 +653,16 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     };
     let login = label.map(|l| saved(x, l)).transpose()?;
     std::fs::create_dir_all(&job.work).with_context(|| format!("making {}", job.work.display()))?;
-    // started first, so it's warm by the time the window is read
+    let steps = match &paused {
+        Some(w) => w.goal.steps.clone(),
+        None => script::Step::list(&p["steps"])?,
+    };
     let check = || job.check();
-    let mut mind = Claude::start(&operator::claude()?, &job.work, until, &check)?;
+    let mut mind = Later { start: || Claude::start(&operator::claude()?, &job.work, until, &check), mind: None };
+    if steps.last().is_none_or(|s| !s.proves()) {
+        // sure to be asked: started first, so it's warm by the time the window is read
+        mind.ready()?;
+    }
     let label = cli::label(&agent, Some(&goal));
     let asked =
         Asked { args: Vec::new(), headed: false, agent: agent.clone(), label, timeout: QUICK, login: login.clone() };
@@ -638,14 +671,21 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
         Some(w) => (Goal { max_steps, login, ..w.goal }, Some(w.pending)),
         None => {
             let window = operator::window(&mut hands, &app, said("window"))?;
-            (Goal { goal, app, window, allow, max_steps, login }, None)
+            (Goal { goal, app, window, allow, max_steps, login, steps }, None)
         }
     };
     let report = operator::run(&mut hands, &mut mind, &goal, until, yes)?;
     let steps: Vec<Value> = report
         .steps
         .iter()
-        .map(|s| json!({"did": s.did, "think_ms": s.think_ms as u64, "act_ms": s.act_ms as u64, "look_ms": s.look_ms as u64}))
+        .map(|s| {
+            let mut v = json!({"did": s.did, "think_ms": s.think_ms as u64, "act_ms": s.act_ms as u64, "look_ms": s.look_ms as u64});
+            if let Some(n) = s.script {
+                v["step"] = json!(n);
+                v["by"] = json!(s.by);
+            }
+            v
+        })
         .collect();
     let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     let mut out = json!({"machine": x.h.machine(), "seconds": seconds, "cost_usd": mind.cost(), "steps": steps});
@@ -694,7 +734,16 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             text
         }
     };
-    out["text"] = json!(format!("{text}{changed}\n{} steps, {seconds} s.", steps.len()));
+    let settled: Vec<String> = report
+        .steps
+        .iter()
+        .filter_map(|s| {
+            let took = (s.think_ms + s.act_ms + s.look_ms) as f64 / 1000.0;
+            Some(format!("{} by {} in {took:.1} s", s.script?, s.by))
+        })
+        .collect();
+    let settled = if settled.is_empty() { String::new() } else { format!(" Settled: step {}.", settled.join(", ")) };
+    out["text"] = json!(format!("{text}{changed}\n{} steps, {seconds} s.{settled}", steps.len()));
     Ok(out)
 }
 

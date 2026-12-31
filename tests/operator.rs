@@ -103,6 +103,7 @@ fn goal(allow: Value) -> Goal {
         allow: Allow::list(&allow).unwrap(),
         max_steps: 6,
         login: None,
+        steps: vec![],
     }
 }
 
