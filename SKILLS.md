@@ -88,6 +88,16 @@ open_pane(extension="screen", open="live", machine="mac-m4", target={"app": "Ble
 should be true at the end; click yourself when you need to see each step.
 
 - **Say the end, exactly:** "The document's text is exactly 'Lunch at 1', and it is centred". It only knows the goal.
+- **You know the way? Add `steps`:** much faster, as code finds and checks each one, and a model is asked only when one
+  isn't clear:
+  `[{"do": "set", "name": "Display name", "text": "Ada"}, {"do": "check", "name": "Email summaries"}, {"do": "click", "name": "Save changes", "after": {"sees": "Saved"}}]`
+  - `name` is the control's whole name, as a snapshot has it. When others have it too, add `role`, or `in`: the row or
+    group it's in. Don't know the name? Say what it is in `about`.
+  - **Give the last step an `after`,** and any step that changes the screen: `sees`, `gone`, `value` or `checked`. Without
+    one on the last step, a model has to look whether the goal is met.
+  - `sees` and `gone` are a text's whole words, or its start and `…` (`"Saved at …"`).
+  - Use `check` and `uncheck` for a checkbox: `click` turns one off that was on.
+  - Every step stops for a yes as it would without `steps`, and `resume` goes on with the ones left.
 - **Two windows open:** give `window`, its title.
 - **Settings that can be put back need no yes.** The answer lists each one it changed and what it was
   (`Settings changed`): tell your person.

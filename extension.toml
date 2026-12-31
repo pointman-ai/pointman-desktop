@@ -101,5 +101,5 @@ returns = "result"
 [[tools]]
 name = "desktop_operate"
 command = "desktop.operate"
-description = "Hand over a goal in one window of an app on this machine, and get one answer: done with what's on screen, stuck, or the exact action that needs your person's yes. Faster than clicking step by step. The desktop guidance has the rules."
+description = "Hand over a goal in one window of an app on this machine, and get one answer: done with what's on screen, stuck, or the exact action that needs your person's yes. Faster than clicking step by step, and fastest with `steps` when you know the way. The desktop guidance has the rules."
 returns = "result"
