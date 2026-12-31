@@ -16,7 +16,7 @@ use desktop::cli::{self, Call};
 use desktop::login::{self, Login};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
-use desktop::script::{self, Decider, Local};
+use desktop::script;
 use desktop::{gate, install, outline, session};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{HealthCheckRequest, HealthCheckResponse, HealthFixRequest, HealthFixResponse};
@@ -88,8 +88,6 @@ struct Ext {
     session: Mutex<Shared>,
     looks: Mutex<Looks>,
     paused: Mutex<HashMap<String, Paused>>,
-    /// The small model that picks among a step's controls, kept loaded between goals.
-    decider: Mutex<Option<Local>>,
     health: Mutex<Option<(Instant, Result<Value, String>)>>,
 }
 
@@ -135,15 +133,6 @@ impl Ext {
                 Err(e.context(format!("installing agent-desktop {}", install::VERSION)))
             }
         }
-    }
-
-    /// The program that picks among controls, when this machine has one. Without it the model does.
-    fn decider(&self) -> Option<Local> {
-        let kept = lock(&self.decider).take().and_then(|mut d| d.runs().then_some(d));
-        kept.or_else(|| {
-            let bin = std::env::var_os("POINTMAN_DESKTOP_DECIDER").filter(|p| !p.is_empty())?;
-            Local::start(Path::new(&bin)).map_err(|e| self.h.log(format!("{e:#}"))).ok()
-        })
     }
 
     /// agent-desktop's own state (snapshots' refs, sessions): in the extension's folder, private, as it requires.
@@ -685,13 +674,7 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             (Goal { goal, app, window, allow, max_steps, login, steps }, None)
         }
     };
-    let mut decider = if goal.steps.is_empty() { None } else { x.decider() };
-    let report =
-        operator::run(&mut hands, &mut mind, decider.as_mut().map(|d| d as &mut dyn Decider), &goal, until, yes);
-    if let Some(d) = decider {
-        *lock(&x.decider) = Some(d);
-    }
-    let report = report?;
+    let report = operator::run(&mut hands, &mut mind, &goal, until, yes)?;
     let steps: Vec<Value> = report
         .steps
         .iter()
@@ -977,7 +960,6 @@ fn main() -> anyhow::Result<()> {
         session: Mutex::new(Shared::default()),
         looks: Mutex::new(Looks::default()),
         paused: Mutex::default(),
-        decider: Mutex::default(),
         health: Mutex::new(None),
     });
 

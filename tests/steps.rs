@@ -3,12 +3,11 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use desktop::gate::{Allow, Pending};
 use desktop::operator::{self, Desk, End, Goal, Mind, Report};
-use desktop::script::{Choice, Decider, Local, Step};
+use desktop::script::Step;
 use serde_json::{json, Value};
 
 /// A page with a name, two switches, a table of orders and Save. Each look is a new snapshot.
@@ -24,7 +23,7 @@ struct Page {
     stale: bool,
     /// A message lies over the page, and only its own button can be pressed.
     popup: bool,
-    /// The switch doesn't say whether it's on.
+    /// The switch is neither on nor off.
     mute: bool,
     /// Pressing the switch does nothing.
     stuck: bool,
@@ -46,7 +45,9 @@ impl Page {
                 {"role": "button", "name": "Not now", "ref_id": id(90)}]);
         }
         let weekly = match (self.mute, self.weekly) {
-            (true, _) => json!({"role": "checkbox", "name": "Email summaries", "ref_id": id(2)}),
+            (true, _) => {
+                json!({"role": "checkbox", "name": "Email summaries", "ref_id": id(2), "states": ["indeterminate"]})
+            }
             (_, on) => json!({"role": "checkbox", "name": "Email summaries", "ref_id": id(2),
                 "value": u8::from(on).to_string(), "states": if on { json!(["checked"]) } else { json!([]) }}),
         };
@@ -138,17 +139,6 @@ impl Mind for Told {
     }
 }
 
-/// Picks the first choice with this row's word or name; what it was asked is kept.
-struct Picks(Option<&'static str>, Vec<(String, Vec<Choice>)>);
-
-impl Decider for Picks {
-    fn pick(&mut self, want: &str, _: &str, choices: &[Choice]) -> Option<String> {
-        self.1.push((want.into(), choices.to_vec()));
-        let word = self.0?;
-        choices.iter().find(|c| c.name == word || c.within.iter().any(|w| w == word)).map(|c| c.id.clone())
-    }
-}
-
 fn goal(steps: Value) -> Goal {
     let allow = json!([{"action": "click", "role": "button", "name": "Save changes"},
         {"action": "click", "role": "button", "name": "Not now"}]);
@@ -163,21 +153,15 @@ fn goal(steps: Value) -> Goal {
     }
 }
 
-fn run_with(
-    page: &mut Page,
-    steps: Value,
-    replies: Vec<Value>,
-    decider: Option<&mut dyn Decider>,
-    yes: Option<Pending>,
-) -> (Report, Vec<String>) {
+fn run_with(page: &mut Page, steps: Value, replies: Vec<Value>, yes: Option<Pending>) -> (Report, Vec<String>) {
     let mut mind = Told(replies, vec![]);
     let until = Instant::now() + Duration::from_secs(20);
-    let r = operator::run(page, &mut mind, decider, &goal(steps), until, yes).unwrap();
+    let r = operator::run(page, &mut mind, &goal(steps), until, yes).unwrap();
     (r, mind.1)
 }
 
 fn run(page: &mut Page, steps: Value, replies: Vec<Value>) -> (Report, Vec<String>) {
-    run_with(page, steps, replies, None, None)
+    run_with(page, steps, replies, None)
 }
 
 fn by(r: &Report) -> Vec<&'static str> {
@@ -316,18 +300,13 @@ fn several_alike_are_told_apart_by_their_row() {
         assert_eq!((p.json()["beside"].clone(), page.acts.len()), (json!(["1043"]), 0));
 
         let mut page = Page { columns, ..Default::default() };
-        let mut picks = Picks(Some("1044"), vec![]);
-        let (r, shown) = run_with(&mut page, details(None), vec![], Some(&mut picks), None);
+        // the last of the three is the sixth control: the columns' copies aren't among them
+        let pick = json!({"pick": ["Details", operator::code(5)]});
+        let (r, shown) = run(&mut page, details(None), vec![pick]);
         let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
-        assert_eq!((p.json()["beside"].clone(), shown.len()), (json!(["1044"]), 0));
-        let (want, choices) = &picks.1[0];
-        assert_eq!((want.as_str(), choices.len()), ("click: Details", 3), "columns {columns}: only the rows' own");
-        assert_eq!((by_id(choices), choices[1].within.clone()), (true, vec!["Orders".to_string(), "1043".into()]));
+        assert_eq!((p.json()["beside"].clone(), shown.len()), (json!(["1044"]), 1));
+        assert!(shown[0].contains("3 elements here could be it"), "columns {columns}: {shown:?}");
     }
-}
-
-fn by_id(choices: &[Choice]) -> bool {
-    choices.iter().all(|c| c.id.chars().all(|c| c.is_ascii_lowercase()) && !c.id.is_empty())
 }
 
 #[test]
@@ -339,25 +318,13 @@ fn a_part_of_a_rows_name_isnt_the_row() {
 }
 
 #[test]
-fn a_description_is_for_the_decider_and_then_the_model() {
+fn a_description_is_for_the_model() {
     let steps = json!([{"do": "check", "about": "the weekly mail", "after": {"checked": true}}]);
     let mut page = Page::default();
-    let mut picks = Picks(Some("Email summaries"), vec![]);
-    let (r, shown) = run_with(&mut page, steps.clone(), vec![], Some(&mut picks), None);
-    assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
-    assert_eq!((by(&r), shown.len(), page.acts), (vec!["decider"], 0, vec!["weekly".to_string()]));
-    let (want, choices) = &picks.1[0];
-    assert_eq!(want, "check: the weekly mail");
-    let all: Vec<(&str, &[String])> = choices.iter().map(|c| (c.name.as_str(), c.state.as_slice())).collect();
-    assert_eq!(all, [("Email summaries", ["off".to_string()].as_slice()), ("Sounds", ["on".to_string()].as_slice())]);
-
-    // not sure: the model, once, and never the decider's guess
-    let mut page = Page::default();
-    let mut unsure = Picks(None, vec![]);
     let pick = json!({"pick": ["Email summaries", operator::code(1)]});
-    let (r, shown) = run_with(&mut page, steps.clone(), vec![pick], Some(&mut unsure), None);
+    let (r, shown) = run(&mut page, steps.clone(), vec![pick]);
     assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
-    assert_eq!((by(&r), shown.len(), unsure.1.len()), (vec!["model"], 1, 1));
+    assert_eq!((by(&r), shown.len(), page.acts), (vec!["model"], 1, vec!["weekly".to_string()]));
 
     // the wrong name for a ref presses nothing
     let mut page = Page::default();
@@ -371,8 +338,8 @@ fn a_description_is_for_the_decider_and_then_the_model() {
 fn a_pick_gets_no_further_than_the_gate() {
     let mut page = Page::default();
     let steps = json!([{"do": "click", "about": "save it", "after": {"sees": "Saved"}}]);
-    let mut wrong = Picks(Some("Delete account"), vec![]);
-    let (r, _) = run_with(&mut page, steps, vec![], Some(&mut wrong), None);
+    let wrong = json!({"pick": ["Delete account", operator::code(7)]});
+    let (r, _) = run(&mut page, steps, vec![wrong]);
     assert!(matches!(&r.end, End::NeedsApproval(p) if p.json()["name"] == "Delete account"), "{:?}", r.end);
     assert!(page.acts.is_empty());
 }
@@ -386,7 +353,7 @@ fn a_yes_goes_on_with_the_steps_that_were_left() {
     let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
     assert_eq!(page.acts, ["name"]);
     // Details shows nothing here, so the model is asked about it, and can't have it pressed again
-    let (r, shown) = run_with(&mut page, steps, vec![json!({"skip": "it opened"})], None, Some(*p));
+    let (r, shown) = run_with(&mut page, steps, vec![json!({"skip": "it opened"})], Some(*p));
     assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
     assert_eq!(page.acts, ["name", "details 1043 row", "weekly", "save"], "nothing twice, nothing left out");
     assert!(shown.len() == 1 && shown[0].contains("Step 2 of 4"), "{shown:?}");
@@ -401,7 +368,7 @@ fn a_yes_to_what_the_model_did_first_leaves_the_step_to_do() {
     let (r, shown) = run(&mut page, steps.clone(), vec![first]);
     let End::NeedsApproval(p) = r.end else { panic!("{:?} {shown:?}", r.end) };
     let pick = json!({"pick": ["Email summaries", operator::code(1)]});
-    let (r, shown) = run_with(&mut page, steps, vec![pick], None, Some(*p));
+    let (r, shown) = run_with(&mut page, steps, vec![pick], Some(*p));
     assert!(matches!(r.end, End::Done { .. }) && shown.len() == 1, "{:?} {shown:?}", r.end);
     assert_eq!(page.acts, ["delete", "weekly", "save"]);
 }
@@ -417,44 +384,4 @@ fn steps_are_read_strictly() {
     assert!(bad(json!({"do": "click", "name": "Save", "after": {"see": "x"}})).contains("no `see`"));
     assert!(bad(json!({"do": "click", "name": "Save", "after": {"sees": " "}})).contains("sees is some text"));
     assert!(Step::list(&Value::Null).unwrap().is_empty());
-}
-
-/// A decider program that answers as this shell script says.
-fn local(dir: &tempfile::TempDir, script: &str) -> Local {
-    let bin = dir.path().join(format!("decider-{}", script.len()));
-    std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Local::start(&bin).unwrap()
-}
-
-#[test]
-fn a_decider_thats_unsure_late_wrong_or_gone_is_no_pick() {
-    let dir = tempfile::tempdir().unwrap();
-    let choice = Choice {
-        id: "kf".into(),
-        role: "button".into(),
-        name: "Save".into(),
-        within: vec![],
-        value: "".into(),
-        state: vec![],
-    };
-    let ask = |d: &mut Local| d.pick("click: save", "Settings", std::slice::from_ref(&choice));
-    let answers = |sure: &str| {
-        format!(
-            "while read l; do n=$((n+1)); echo \"{{\\\"id\\\":$n,\\\"pick\\\":\\\"kf\\\",\\\"sure\\\":{sure}}}\"; done"
-        )
-    };
-    let mut good = local(&dir, &answers("0.99"));
-    assert_eq!((ask(&mut good).as_deref(), ask(&mut good).as_deref()), (Some("kf"), Some("kf")));
-    for script in [&answers("0.5"), "while read l; do echo no; done", "exit 0"] {
-        assert_eq!(ask(&mut local(&dir, script)), None, "{script}");
-    }
-    let at = Instant::now();
-    // late for the first question: its answer isn't taken for the second one's
-    let mut slow = local(
-        &dir,
-        "read l; read m; echo '{\"id\":1,\"pick\":\"xx\",\"sure\":1}'; echo '{\"id\":2,\"pick\":\"kf\",\"sure\":1}'",
-    );
-    assert_eq!((ask(&mut slow), ask(&mut slow).as_deref()), (None, Some("kf")));
-    assert!(at.elapsed() < Duration::from_secs(3));
 }

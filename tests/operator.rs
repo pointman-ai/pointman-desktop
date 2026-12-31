@@ -110,7 +110,7 @@ fn goal(allow: Value) -> Goal {
 fn go(chat: &mut Chat, allow: Value, replies: Vec<Value>, yes: Option<Pending>) -> (Report, Vec<String>) {
     let mut mind = Script(replies, vec![]);
     let until = Instant::now() + Duration::from_secs(20);
-    let r = operator::run(chat, &mut mind, None, &goal(allow), until, yes).unwrap();
+    let r = operator::run(chat, &mut mind, &goal(allow), until, yes).unwrap();
     (r, mind.1)
 }
 
@@ -193,7 +193,7 @@ fn a_window_whose_page_may_be_missing_stops_and_asks_to_be_shown() {
             let absent = json!({"done": true, "summary": "There's no message field"});
             let mut mind = Script(vec![set.clone(), absent], vec![]);
             let until = Instant::now() + Duration::from_secs(20);
-            let r = operator::run(&mut desk, &mut mind, None, &goal(json!([])), until, None).unwrap();
+            let r = operator::run(&mut desk, &mut mind, &goal(json!([])), until, None).unwrap();
             assert!(
                 matches!(&r.end, End::Stuck(w) if w.contains("needs to be shown") && !w.contains("Nothing was done")),
                 "from look {from}: {:?}",
@@ -255,7 +255,7 @@ fn buys(shop: &mut Shop, which: &[usize]) -> Vec<Value> {
     let ask = |n: &usize| {
         let mut mind = Script(vec![json!({"actions": [["click", "Buy", at(*n)]]})], vec![]);
         let until = Instant::now() + Duration::from_secs(20);
-        let r = operator::run(shop, &mut mind, None, &goal(json!([])), until, yes.take()).unwrap();
+        let r = operator::run(shop, &mut mind, &goal(json!([])), until, yes.take()).unwrap();
         let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
         let again = p.json()["again"].clone();
         yes = Some(*p);
@@ -291,10 +291,10 @@ fn a_failed_buy(fails: Option<Value>) -> Result<End, String> {
     let mut shop = Shop::default();
     let ask = vec![json!({"actions": [["click", "Buy", at(2)]]})];
     let until = Instant::now() + Duration::from_secs(20);
-    let r = operator::run(&mut shop, &mut Script(ask, vec![]), None, &goal(json!([])), until, None).unwrap();
+    let r = operator::run(&mut shop, &mut Script(ask, vec![]), &goal(json!([])), until, None).unwrap();
     let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
     shop.fails = Some(fails);
-    let r = operator::run(&mut shop, &mut Script(vec![], vec![]), None, &goal(json!([])), until, Some(*p));
+    let r = operator::run(&mut shop, &mut Script(vec![], vec![]), &goal(json!([])), until, Some(*p));
     assert_eq!(shop.bought, ["e2"]);
     r.map(|r| r.end).map_err(|e| format!("{e:#}"))
 }
@@ -371,7 +371,7 @@ fn a_moved_row_is_still_the_one_the_model_chose() {
     let mut people = People { rows: vec!["Ann", "Dan"], pressed: vec![] };
     let mut mind = Script(vec![json!({"actions": [["click", "Details", at(1)], ["click", "Details", at(2)]]})], vec![]);
     let until = Instant::now() + Duration::from_secs(20);
-    operator::run(&mut people, &mut mind, None, &goal(json!([])), until, None).unwrap();
+    operator::run(&mut people, &mut mind, &goal(json!([])), until, None).unwrap();
     assert_eq!(people.pressed, ["Ann", "Dan"], "the second was Dan's when the model saw it, and is Ann's now");
 }
 
@@ -394,7 +394,7 @@ fn one_of_several_alike_isnt_asked_about() {
     }
     let (mut twins, mut mind) = (Twins(0), Script(vec![json!({"actions": [["click", "Send", at(1)]]})], vec![]));
     let until = Instant::now() + Duration::from_secs(20);
-    let r = operator::run(&mut twins, &mut mind, None, &goal(json!([])), until, None).unwrap();
+    let r = operator::run(&mut twins, &mut mind, &goal(json!([])), until, None).unwrap();
     assert!(matches!(r.end, End::Stuck(_)) && twins.0 == 0, "{:?}", r.end);
     assert!(mind.1[1].contains("doesn't tell it from others like it"), "{:?}", mind.1);
 }
@@ -450,7 +450,7 @@ fn two_keys(mut desk: Keys, unnamed: &str, more: Vec<Value>) -> (Vec<&'static st
     let mut replies = vec![json!({"actions": [["click", desk.keys[0], at(1)], ["click", desk.keys[1], at(2)]]})];
     replies.extend(more);
     let until = Instant::now() + Duration::from_secs(20);
-    let r = operator::run(&mut desk, &mut Script(replies, vec![]), None, &goal(json!(allow)), until, None).unwrap();
+    let r = operator::run(&mut desk, &mut Script(replies, vec![]), &goal(json!(allow)), until, None).unwrap();
     (desk.pressed, r.end)
 }
 
@@ -493,7 +493,7 @@ fn reply_to(keys: &[&'static str], actions: Value) -> (Vec<&'static str>, Vec<St
     let allow: Vec<Value> = keys.iter().map(|k| json!({"action": "click", "role": "button", "name": k})).collect();
     let mut mind = Script(vec![json!({"actions": actions})], vec![]);
     let until = Instant::now() + Duration::from_secs(20);
-    operator::run(&mut desk, &mut mind, None, &goal(json!(allow)), until, None).unwrap();
+    operator::run(&mut desk, &mut mind, &goal(json!(allow)), until, None).unwrap();
     (desk.pressed, mind.1)
 }
 
@@ -573,7 +573,7 @@ impl Mind for Lost {
 #[test]
 fn a_failure_after_a_setting_changed_says_so() {
     let until = Instant::now() + Duration::from_secs(20);
-    let e = operator::run(&mut Chat::default(), &mut Lost(false), None, &goal(json!([])), until, None).unwrap_err();
+    let e = operator::run(&mut Chat::default(), &mut Lost(false), &goal(json!([])), until, None).unwrap_err();
     assert_eq!(format!("{e:#}"), "settings changed before this failed: checkbox Mute, was off: no answer");
 }
 
@@ -764,7 +764,7 @@ fn sign_in(door: &mut Door, login: bool, replies: Vec<Value>) -> (Report, Vec<St
     let mut mind = Script(replies, vec![]);
     let login = login.then(|| Login::parse("shop", &record()).unwrap());
     let goal = Goal { login, ..goal(json!([])) };
-    let r = operator::run(door, &mut mind, None, &goal, Instant::now() + Duration::from_secs(20), None).unwrap();
+    let r = operator::run(door, &mut mind, &goal, Instant::now() + Duration::from_secs(20), None).unwrap();
     (r, mind.1)
 }
 
@@ -916,7 +916,7 @@ fn a_page_s_field_is_focused_before_it_is_set() {
         let mut form = Form { page, refuses, acts: vec![] };
         let replies = vec![json!({"actions": [set("Name", 1, "Ada")]}), json!({"done": true, "summary": "In"})];
         let until = Instant::now() + Duration::from_secs(20);
-        let r = operator::run(&mut form, &mut Script(replies, vec![]), None, &goal(json!([])), until, None).unwrap();
+        let r = operator::run(&mut form, &mut Script(replies, vec![]), &goal(json!([])), until, None).unwrap();
         assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
         let focus: &[&str] = if page { &["focus @s1:e1"] } else { &[] };
         assert_eq!(form.acts, [focus, &["set-value -- @s1:e1 Ada"]].concat(), "page {page}, refuses {refuses}");

@@ -1,14 +1,9 @@
 //! A goal's steps, written by the agent that asked: done here one by one, each control found by code, without a model
 //! while the window is as the steps say.
 //!
-//! A step that names exactly one control is done. Several could fit, or it's only described: a `Decider` picks one, when
-//! it's sure. Anything else (nothing fits, or what should be so after a step isn't): the model settles that one step,
-//! and the steps go on. Whoever picks, `Loop` finds the control in a look taken just before, and the gate has its say.
+//! A step that names exactly one control is done. Anything else (several could fit, or none does, it's only
+//! described, or what should be so after a step isn't): the model settles that one step, and the steps go on. Whoever picks, `Loop` finds the control in a look taken just before, and the gate has its say.
 
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,13 +21,6 @@ const MOST: usize = 40;
 const SHOWS: Duration = Duration::from_secs(3);
 /// Replies the model gets to settle one step.
 const HELPS: usize = 3;
-/// How sure a `Decider` has to be.
-pub const SURE: f64 = 0.95;
-/// A `Decider` that takes longer isn't sure.
-pub const DECIDES: Duration = Duration::from_secs(1);
-/// Choices given to a `Decider`: with more, the model picks.
-const CHOICES: usize = 80;
-
 /// What can be turned on or off.
 const SWITCHES: [&str; 3] = ["checkbox", "switch", "radiobutton"];
 /// What shows or holds others: pressed only when the step gives this role.
@@ -178,13 +166,6 @@ impl Step {
         v
     }
 
-    /// What a `Decider` is asked for: `click: turn on email summaries`.
-    fn want(&self) -> String {
-        let what = self.about.as_ref().or(self.name.as_ref()).or(self.role.as_ref()).cloned().unwrap_or_default();
-        let within = self.within.as_ref().map(|w| format!(" (in {w})")).unwrap_or_default();
-        format!("{}: {what}{within}", self.verb)
-    }
-
     /// Whether an element with this role can be what the step acts on.
     fn takes(&self, t: &Target) -> bool {
         if let Some(r) = &self.role {
@@ -226,114 +207,6 @@ fn holders(t: &Target) -> Vec<String> {
         }
     }
     all
-}
-
-/// One of the controls a `Decider` picks from.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
-    pub id: String,
-    pub role: String,
-    pub name: String,
-    pub within: Vec<String>,
-    pub value: String,
-    pub state: Vec<String>,
-}
-
-impl Choice {
-    fn of(at: &str, t: &Target) -> Choice {
-        let switch = SWITCHES.contains(&t.role.as_str());
-        let mut state: Vec<String> =
-            t.states.iter().filter(|s| *s != "collapsed" && !(switch && *s == "checked")).cloned().collect();
-        if switch {
-            state.push(if t.on() { "on" } else { "off" }.into());
-        }
-        let value = if switch || t.secret() || t.value == t.name { String::new() } else { clip(&t.value, 80) };
-        let within = holders(t).iter().map(|w| clip(w, 80)).collect();
-        Choice { id: at.into(), role: t.role.clone(), name: clip(&t.name, 120), within, value, state }
-    }
-
-    fn json(&self) -> Value {
-        json!({"id": self.id, "role": self.role, "name": self.name, "in": self.within, "value": self.value,
-            "state": self.state})
-    }
-}
-
-/// Picks one of several controls, fast: `None` when it isn't sure which, or whether it's one of these at all.
-pub trait Decider {
-    fn pick(&mut self, want: &str, window: &str, choices: &[Choice]) -> Option<String>;
-}
-
-/// A `Decider` that is a program on this machine, kept running: a JSON line each way. One that has ended, answers
-/// something else or is late isn't sure.
-pub struct Local {
-    child: Child,
-    /// Written on a thread of its own: a program that has stopped reading would hold this one up.
-    ask: Sender<String>,
-    out: Receiver<Value>,
-    asked: u64,
-}
-
-impl Local {
-    pub fn start(bin: &Path) -> anyhow::Result<Local> {
-        let mut child = Command::new(bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("starting {}", bin.display()))?;
-        let mut stdin = child.stdin.take().context("its stdin")?;
-        let stdout = child.stdout.take().context("its stdout")?;
-        let (ask, asks) = mpsc::channel::<String>();
-        thread::spawn(move || {
-            for line in asks {
-                if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
-                    break;
-                }
-            }
-        });
-        let (tx, out) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(serde_json::from_str(&line).unwrap_or_default()).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Local { child, ask, out, asked: 0 })
-    }
-}
-
-impl Local {
-    /// It's still there to be asked.
-    pub fn runs(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-}
-
-impl Decider for Local {
-    fn pick(&mut self, want: &str, window: &str, choices: &[Choice]) -> Option<String> {
-        self.asked += 1;
-        let options: Vec<Value> = choices.iter().map(Choice::json).collect();
-        let ask = json!({"id": self.asked, "want": want, "window": window, "options": options});
-        self.ask.send(ask.to_string()).ok()?;
-        let by = Instant::now() + DECIDES;
-        let answer = loop {
-            // one that came too late for an earlier question is passed over
-            let v = self.out.recv_timeout(by.saturating_duration_since(Instant::now())).ok()?;
-            if v["id"] == self.asked {
-                break v;
-            }
-        };
-        let sure = answer["sure"].as_f64().is_some_and(|s| s >= SURE);
-        answer["pick"].as_str().filter(|_| sure).map(String::from)
-    }
-}
-
-impl Drop for Local {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// How the steps ended.
@@ -387,10 +260,9 @@ enum So {
     Not(String),
 }
 
-pub(crate) struct Script<'a, 'b, 'd> {
+pub(crate) struct Script<'a, 'b> {
     pub lp: &'a mut Loop<'b>,
     pub mind: &'a mut dyn Mind,
-    pub decider: Option<&'d mut dyn Decider>,
     pub until: Instant,
     /// Replies the model may still give.
     pub replies: usize,
@@ -399,7 +271,7 @@ pub(crate) struct Script<'a, 'b, 'd> {
     pub shown: Option<String>,
 }
 
-impl Script<'_, '_, '_> {
+impl Script<'_, '_> {
     /// Does the steps from `at` on; `done` is what an approved action was done on, when it was that step itself.
     pub fn run(&mut self, seen: &mut Seen, at: Place, mut done: Option<Pressed>) -> anyhow::Result<Ran> {
         let goal = self.lp.goal;
@@ -420,10 +292,7 @@ impl Script<'_, '_, '_> {
                     Now::Next => break None,
                     Now::Find => match self.find(step, seen, &mut rec)? {
                         Ok(Fit::One(line)) => Now::Do(line),
-                        Ok(Fit::Several(lines)) => match self.decide(step, seen, &lines, &mut rec, helps) {
-                            Some(line) => Now::Do(line),
-                            None => Now::Help(self.unclear(step, seen, &lines), None),
-                        },
+                        Ok(Fit::Several(lines)) => Now::Help(self.unclear(step, seen, &lines), None),
                         Ok(Fit::None(why)) => Now::Help(why, None),
                         Err(why) => break Some(End::Stuck(format!("{why}. {}", self.story(i, None)))),
                     },
@@ -552,26 +421,6 @@ impl Script<'_, '_, '_> {
         }
         rec.look_ms += at.elapsed().as_millis();
         Ok(Ok(fit))
-    }
-
-    /// The `Decider`'s pick among `lines`, when it's sure of one. Asked once a step.
-    fn decide(
-        &mut self,
-        s: &Step,
-        seen: &Seen,
-        lines: &[usize],
-        rec: &mut operator::Step,
-        helps: usize,
-    ) -> Option<usize> {
-        let decider = self.decider.as_mut().filter(|_| helps == 0 && lines.len() <= CHOICES)?;
-        let at = Instant::now();
-        let choices: Vec<Choice> = lines.iter().filter_map(|i| choice(*i, seen)).collect();
-        let picked = decider.pick(&s.want(), &seen.window, &choices);
-        rec.think_ms += at.elapsed().as_millis();
-        let id = picked?;
-        let line = lines.iter().copied().find(|i| seen.coded[*i].at.as_deref() == Some(&id))?;
-        rec.by = "decider";
-        Some(line)
     }
 
     fn unclear(&self, s: &Step, seen: &Seen, lines: &[usize]) -> String {
@@ -790,10 +639,6 @@ impl Script<'_, '_, '_> {
         }
         Ok(not.map_or(Said::Did, Said::Not))
     }
-}
-
-fn choice(line: usize, seen: &Seen) -> Option<Choice> {
-    Some(Choice::of(seen.coded[line].at.as_deref()?, &seen.targets[seen.target(line)?]))
 }
 
 fn one_or_more(lines: Vec<usize>) -> Fit {

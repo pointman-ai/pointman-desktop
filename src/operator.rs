@@ -19,7 +19,7 @@ use crate::cli::{clip, summary};
 use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
 use crate::login::Login;
 use crate::outline::{self, Line};
-use crate::script::{self, Decider, Place, Pressed, Ran, Script};
+use crate::script::{self, Place, Pressed, Ran, Script};
 
 pub const MODEL: &str = "claude-sonnet-5-6";
 /// A window as the model reads it, in characters; `more` shows the next look this many times longer.
@@ -98,7 +98,7 @@ pub enum End {
 pub struct Step {
     /// Which of the call's steps, from 1.
     pub script: Option<usize>,
-    /// Who settled that one: `code`, `decider` or `model`.
+    /// Who settled that one: `code` or `model`.
     pub by: &'static str,
     pub think_ms: u128,
     pub act_ms: u128,
@@ -121,8 +121,6 @@ pub(crate) struct Seen {
     pub targets: Vec<Target>,
     snapshot: String,
     head: String,
-    /// The window's title.
-    pub window: String,
     /// agent-desktop read all of it, so what isn't here isn't in the window.
     pub whole: bool,
     /// When it had been read.
@@ -218,7 +216,6 @@ fn read_window(desk: &mut dyn Desk, goal: &Goal, more: &[&str]) -> anyhow::Resul
         targets: gate::targets(d),
         snapshot: d["snapshot_id"].as_str().unwrap_or_default().to_string(),
         head: outline::title(d),
-        window: d["window"]["title"].as_str().unwrap_or_default().to_string(),
         at: Instant::now(),
         whole: d["complete"] != false && d["truncated"] != true,
     }))
@@ -463,18 +460,17 @@ impl Loop<'_> {
     }
 }
 
-/// Works at `goal` until it ends, or `until`; `decider` helps with its steps, when there is one. `yes` is an action the person agreed to: done first, if it's still what they saw.
+/// Works at `goal` until it ends, or `until`. `yes` is an action the person agreed to: done first, if it's still what they saw.
 pub fn run(
     desk: &mut dyn Desk,
     mind: &mut dyn Mind,
-    decider: Option<&mut dyn Decider>,
     goal: &Goal,
     until: Instant,
     yes: Option<Pending>,
 ) -> anyhow::Result<Report> {
     let done = yes.as_ref().map(|p| p.done.clone()).unwrap_or_default();
     let mut lp = Loop { desk, goal, done };
-    let ended = work(&mut lp, mind, decider, goal, until, yes);
+    let ended = work(&mut lp, mind, goal, until, yes);
     let changed: Vec<String> = lp.done.iter().filter_map(Done::changed).collect();
     match ended {
         Ok(r) => Ok(Report { changed, ..r }),
@@ -487,7 +483,6 @@ pub fn run(
 fn work(
     lp: &mut Loop,
     mind: &mut dyn Mind,
-    decider: Option<&mut dyn Decider>,
     goal: &Goal,
     until: Instant,
     yes: Option<Pending>,
@@ -552,7 +547,7 @@ fn work(
     note = format!("Goal: {}\n{}{note}", goal.goal, login.unwrap_or_default());
     let (mut idle, mut max, mut replies) = (0, SHOWN, 0);
     if !goal.steps.is_empty() {
-        let mut script = Script { lp, mind, decider, until, replies: goal.max_steps, steps: Vec::new(), shown: None };
+        let mut script = Script { lp, mind, until, replies: goal.max_steps, steps: Vec::new(), shown: None };
         let ran = script.run(&mut seen, place, pressed)?;
         steps.append(&mut script.steps);
         replies = goal.max_steps - script.replies;
