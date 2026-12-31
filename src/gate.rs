@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::cli::clip;
 use crate::login::{self, Login};
 use crate::outline::Line;
+use crate::script::Place;
 
 /// What the operator can ask for: one word for each thing, so an `allow` for `click` isn't missed for a `toggle`. `text` goes with `set` and `type`.
 pub const VERBS: [&str; 9] = ["click", "set", "type", "clear", "select", "expand", "collapse", "scroll", "focus"];
@@ -100,6 +101,8 @@ pub struct Target {
     /// All there is around it, as one number: a yes is off when it changes. In a row, that's the row. Elsewhere it's
     /// the largest part of the window where nothing else has its role and name, so all of it when it's the only one.
     pub around: u64,
+    /// Where it is on screen, in a look that asked: x, y, width, height.
+    pub bounds: Option<[i64; 4]>,
 }
 
 /// More words than this around an element are a page, not its row.
@@ -143,10 +146,31 @@ impl Target {
 
     /// Its value is something the person entered or picked.
     pub fn holds_text(&self) -> bool {
-        self.is_field() || OPENERS.contains(&self.role.as_str())
+        holds_text(&self.role)
     }
 
-    fn secret(&self) -> bool {
+    pub(crate) fn opens(&self) -> bool {
+        OPENERS.contains(&self.role.as_str())
+    }
+
+    pub(crate) fn disabled(&self) -> bool {
+        self.is("disabled")
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.is("checked")
+    }
+
+    /// Whether it's on, when it says.
+    pub(crate) fn is_on(&self) -> Option<bool> {
+        match (self.is("indeterminate"), self.on()) {
+            (true, _) => None,
+            (_, true) => Some(true),
+            _ => is_off(self).then_some(false),
+        }
+    }
+
+    pub(crate) fn secret(&self) -> bool {
         self.is("secure") || (self.holds_text() && self.name.to_lowercase().contains("password"))
     }
 
@@ -162,6 +186,15 @@ impl Target {
     fn same_for_a_yes(&self, o: &Target) -> bool {
         self.same(o) && ((self.page && self.near.len() > ROW) || self.near == o.near)
     }
+}
+
+/// What something with this role holds is something the person entered or picked.
+pub(crate) fn holds_text(role: &str) -> bool {
+    FIELDS.contains(&role) || OPENERS.contains(&role)
+}
+
+pub(crate) fn is_row(role: &str) -> bool {
+    ROWS.contains(&role)
 }
 
 /// `s` without how big anything is: Finder's "3 items, 10,71 GB available" changes by the second.
@@ -267,6 +300,11 @@ fn selected(v: &Value, out: &mut Vec<String>) {
     children(v).for_each(|c| selected(c, out));
 }
 
+fn place(b: &Value) -> Option<[i64; 4]> {
+    let n = |k: &str| b[k].as_f64().map(|f| f.round() as i64);
+    Some([n("x")?, n("y")?, n("width")?, n("height")?])
+}
+
 /// Every element of a snapshot that can be acted on.
 pub fn targets(data: &Value) -> Vec<Target> {
     /// The window as a whole.
@@ -358,6 +396,7 @@ pub fn targets(data: &Value) -> Vec<Target> {
                 web: path.iter().any(|p| p["role"] == "webarea"),
                 selected: chosen,
                 around: print,
+                bounds: place(&v["bounds"]),
             });
         }
         if !around.row {
@@ -718,6 +757,8 @@ pub struct Pending {
     pub certain: bool,
     /// What the model had listed to do after it.
     pub next: Vec<Action>,
+    /// Where the call's steps go on after it.
+    pub place: Option<Place>,
     /// What was done before it, kept while it waits.
     pub done: Vec<Done>,
     /// Said first when it was done before: a second yes to Buy buys twice.
@@ -780,7 +821,17 @@ fn again(a: &Action, t: &Target, done: &[Done], now: &[Line]) -> Option<String> 
 impl Pending {
     pub fn new(action: Action, target: Target, why: String, all: &[Target]) -> Pending {
         let certain = target.only(all, Target::same_for_a_yes).is_some();
-        Pending { action, target, why, fields: fields(all), certain, next: Vec::new(), done: Vec::new(), again: None }
+        Pending {
+            action,
+            target,
+            why,
+            fields: fields(all),
+            certain,
+            next: Vec::new(),
+            place: None,
+            done: Vec::new(),
+            again: None,
+        }
     }
 
     /// With what was done before it; `now` is the window as it is.
@@ -861,6 +912,7 @@ mod tests {
             web: false,
             selected: Arc::new([]),
             around: 0,
+            bounds: None,
         }
     }
 
