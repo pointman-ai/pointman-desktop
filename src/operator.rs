@@ -494,7 +494,7 @@ fn work(
         Ok(s) => s,
         Err(e) => return end(End::Stuck(e.why), steps),
     };
-    let mut place = Place { step: 0, itself: false };
+    let mut place = Place { step: 0, itself: false, from: 0 };
     let mut pressed = None;
     if let Some(p) = yes {
         place = p.place.unwrap_or(place);

@@ -11,7 +11,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::clip;
-use crate::gate::{self, Action, Target};
+use crate::gate::{self, Action, Done, Target};
 use crate::operator::{self, Did, End, Loop, Mind, Seen, LOOKS, SETTLE};
 use crate::outline::{self, Line};
 
@@ -68,6 +68,8 @@ pub struct Place {
     pub step: usize,
     /// The paused action is that step itself, not something the model did first.
     pub itself: bool,
+    /// How many actions had been done when that step began.
+    pub from: usize,
 }
 
 impl Step {
@@ -182,6 +184,20 @@ impl Step {
         }
     }
 
+    /// Whether an action with this verb does what the step does: a text can be written with more than one.
+    fn is_done_by(&self, verb: &str) -> bool {
+        match self.verb.as_str() {
+            "check" | "uncheck" => verb == "click",
+            v => verb == v || [v, verb].iter().all(|v| gate::WITH_TEXT.contains(v)),
+        }
+    }
+
+    /// Whether the control on `line` is what the step calls by name. A description or a role fits too many to say.
+    fn names(&self, seen: &Seen, line: usize) -> bool {
+        let named = self.name.as_ref().is_some_and(|n| seen.lines[line].is_called(n));
+        named && seen.target(line).is_some_and(|t| self.takes(&seen.targets[t]) && self.is_in(&seen.targets[t]))
+    }
+
     /// Whether `t` is in what `in` says: exactly that name, so "Small" isn't "Extra Small".
     fn is_in(&self, t: &Target) -> bool {
         let Some(w) = &self.within else { return true };
@@ -276,6 +292,7 @@ impl Script<'_, '_> {
     pub fn run(&mut self, seen: &mut Seen, at: Place, mut done: Option<Pressed>) -> anyhow::Result<Ran> {
         let goal = self.lp.goal;
         for (i, step) in goal.steps.iter().enumerate().skip(at.step) {
+            let from = if i == at.step { at.from } else { self.lp.done.len() };
             let mut now = match done.take() {
                 Some(d) => Now::Check(Some(d)),
                 None => Now::Find,
@@ -296,10 +313,14 @@ impl Script<'_, '_> {
                         Ok(Fit::None(why)) => Now::Help(why, None),
                         Err(why) => break Some(End::Stuck(format!("{why}. {}", self.story(i, None)))),
                     },
+                    // the model pressed it before, as something to do first: it was the step
+                    Now::Do(line) if self.before(step, from, seen, line).is_some() => {
+                        Now::Check(self.before(step, from, seen, line))
+                    }
                     Now::Do(line) => match self.act(step, line, seen, &mut rec)? {
                         Ok(next) => next,
                         Err(End::NeedsApproval(mut p)) => {
-                            p.place = Some(Place { step: i, itself: true });
+                            p.place = Some(Place { step: i, itself: true, from });
                             break Some(End::NeedsApproval(p));
                         }
                         Err(end) => break Some(end),
@@ -327,7 +348,7 @@ impl Script<'_, '_> {
                             break Some(End::Stuck(self.story(i, Some(&why))));
                         }
                         rec.by = "model";
-                        match self.help(i, &why, pressed.is_some(), seen, &mut rec)? {
+                        match self.help(i, from, &why, pressed.as_ref(), seen, &mut rec)? {
                             Said::Pick(line) => Now::Do(line),
                             // what was done first may have brought about what the step says comes after it
                             Said::Did if pressed.is_some() => Now::Check(pressed),
@@ -339,7 +360,7 @@ impl Script<'_, '_> {
                             Said::Not(again) => Now::Help(format!("{why}. Then: {again}"), pressed),
                             Said::End(End::Stuck(s)) => break Some(End::Stuck(self.story(i, Some(&s)))),
                             Said::End(End::NeedsApproval(mut p)) => {
-                                p.place = Some(Place { step: i, itself: false });
+                                p.place = Some(Place { step: i, itself: false, from });
                                 break Some(End::NeedsApproval(p));
                             }
                             Said::End(end) => break Some(end),
@@ -485,6 +506,13 @@ impl Script<'_, '_> {
         self.lp.done.last().map(|d| Pressed { target: d.target.clone(), was: d.was.clone() })
     }
 
+    /// What was done as step `s` does it, since it began at `from`, on the control on `line`.
+    fn before(&self, s: &Step, from: usize, seen: &Seen, line: usize) -> Option<Pressed> {
+        let t = &seen.targets[seen.target(line)?];
+        let same = |d: &&Done| s.is_done_by(&d.action.verb) && may_be(&d.target, t, seen);
+        self.lp.done[from..].iter().rev().find(same).map(|d| Pressed { target: d.target.clone(), was: d.was.clone() })
+    }
+
     /// Looks until what should be so is, or for as long as it gets. An error: the window can't be read any more.
     fn check(&mut self, s: &Step, pressed: Option<&Pressed>, seen: &mut Seen) -> anyhow::Result<Result<So, String>> {
         let Some(p) = pressed else {
@@ -557,12 +585,14 @@ impl Script<'_, '_> {
     fn help(
         &mut self,
         i: usize,
+        from: usize,
         why: &str,
-        done: bool,
+        pressed: Option<&Pressed>,
         seen: &mut Seen,
         rec: &mut operator::Step,
     ) -> anyhow::Result<Said> {
         let goal = self.lp.goal;
+        let (step, done) = (&goal.steps[i], pressed.is_some());
         let next: Vec<Value> = goal.steps[i + 1..].iter().map(Step::json).collect();
         let how = if done {
             "The step itself has been done: never do it again. Reply with ONLY one of these:\n\
@@ -575,13 +605,26 @@ impl Script<'_, '_> {
              itself, and none of the later ones.\n\
              {\"skip\":\"why\"}: the screen shows that what this step is for is so already."
         };
+        let first: Vec<String> = self.lp.done[from..]
+            .iter()
+            .filter(|d| !done && step.is_done_by(&d.action.verb))
+            .map(|d| format!("{} {:?}", d.action.verb, clip(&d.target.name, 60)))
+            .collect();
+        let first = match first.as_slice() {
+            [] => String::new(),
+            all => format!(
+                "Done already for this step: {}. Never do that again. If it was the step itself, pick it: it's only \
+                 checked then, not done twice.\n",
+                all.join(", ")
+            ),
+        };
         let shown = format!(
             "Goal: {}\nIt's being done by steps, and you settle one of them. Step {} of {}: {}\nWhy you're asked: {}.\n\
-             Later steps, done without you: {}\n{how}\n{{\"stuck\":\"why\"}}: none of those can work.\n{}",
+             {first}Later steps, done without you: {}\n{how}\n{{\"stuck\":\"why\"}}: none of those can work.\n{}",
             goal.goal,
             i + 1,
             goal.steps.len(),
-            goal.steps[i].json(),
+            step.json(),
             clip(why, 600),
             json!(next),
             operator::shown(seen, operator::SHOWN * operator::MORE)
@@ -618,6 +661,24 @@ impl Script<'_, '_> {
         let some = rec.did.len();
         for a in list.iter().filter(|a| a.verb != "more") {
             self.lp.desk.check()?;
+            // one that isn't there, or isn't called that, is refused in `act`
+            let line = seen.coded.iter().position(|l| l.at.as_deref() == Some(&a.at));
+            if let Some(line) = line.filter(|l| seen.lines[*l].is_called(&a.name)) {
+                let its = |t: usize| pressed.is_some_and(|p| may_be(&p.target, &seen.targets[t], seen));
+                let repeats = step.is_done_by(&a.verb) && self.before(step, from, seen, line).is_some();
+                if repeats || seen.target(line).is_some_and(its) {
+                    not = Some(format!("{} {:?} was done already, and isn't done again", a.verb, clip(&a.name, 60)));
+                    break;
+                }
+                if !done && step.is_done_by(&a.verb) && step.names(seen, line) {
+                    // the step itself: done as the step is, so it's checked, and a yes to it is a yes to the step
+                    if rec.did.len() == some {
+                        return Ok(Said::Pick(line));
+                    }
+                    // after others, the window is another: the step is found there again
+                    break;
+                }
+            }
             match self.lp.act(a, seen)? {
                 Did::Ok => rec.did.push(format!("{} {}", a.verb, clip(&a.name, 60))),
                 Did::Not(why) | Did::Maybe(why) => {
@@ -722,6 +783,20 @@ fn reads(l: &Line, want: &str) -> bool {
         outline::same_words(s, want) || start.is_some_and(|w| !w.trim().is_empty() && outline::starts_with(s, w))
     };
     is(&l.name) || (!gate::holds_text(&l.role) && is(&l.value))
+}
+
+/// Whether `t`, in this look, may be the control `was`: when that can't be told, it may. What it's in can have got
+/// another name since, as a page's title does.
+fn may_be(was: &Target, t: &Target, seen: &Seen) -> bool {
+    let alike = |t: &Target| (&t.role, &t.name, t.within.len()) == (&was.role, &was.name, was.within.len());
+    if !alike(t) {
+        return false;
+    }
+    let same: Vec<&Target> = seen.targets.iter().filter(|o| alike(o) && o.same(was)).collect();
+    match same.as_slice() {
+        [one] => one.ref_id == t.ref_id,
+        _ => true,
+    }
 }
 
 /// The step's own control as it is now.

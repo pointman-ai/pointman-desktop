@@ -31,6 +31,8 @@ struct Page {
     columns: bool,
     /// Actions are done, and answered with an error that doesn't say so.
     unsure: bool,
+    /// The email switch is there twice, the second at the bottom.
+    twice: bool,
     /// Every action that reached the window, by name.
     acts: Vec<String>,
 }
@@ -65,6 +67,11 @@ impl Page {
             json!({"role": "button", "name": "Save changes", "ref_id": id(4)}),
             json!({"role": "button", "name": "Delete account", "ref_id": id(5)}),
         ];
+        if self.twice {
+            let mut again = all[1].clone();
+            again["ref_id"] = json!(id(6));
+            all.push(json!({"role": "group", "name": "Footer", "children": [again]}));
+        }
         if self.columns {
             let again: Vec<Value> = (0..ORDERS.len()).map(|n| button(n, 20)).collect();
             all.push(json!({"role": "group", "name": "", "children": again}));
@@ -96,7 +103,7 @@ impl Desk for Page {
                 self.name = args.last().unwrap().clone();
                 "name".into()
             }
-            2 => {
+            2 | 6 => {
                 self.weekly ^= !self.stuck;
                 "weekly".into()
             }
@@ -342,6 +349,82 @@ fn a_pick_gets_no_further_than_the_gate() {
     let (r, _) = run(&mut page, steps, vec![wrong]);
     assert!(matches!(&r.end, End::NeedsApproval(p) if p.json()["name"] == "Delete account"), "{:?}", r.end);
     assert!(page.acts.is_empty());
+}
+
+#[test]
+fn a_step_that_was_done_isnt_done_again_by_an_action() {
+    let mut page = Page { late: 99, ..Default::default() };
+    let again = json!({"actions": [["click", "Save changes", operator::code(6)]]});
+    let (r, shown) = run(&mut page, whole(), vec![again.clone(), again.clone(), again]);
+    assert!(shown[1].contains("click \"Save changes\" was done already"), "{shown:?}");
+    assert!(stuck(&r).starts_with("Step 3 of 3"), "{:?}", r.end);
+    assert_eq!(page.acts, ["name", "weekly", "save"]);
+    assert_eq!(code(&shown, "button Save changes"), operator::code(6), "it was the button that was asked for");
+}
+
+#[test]
+fn an_action_that_is_the_step_counts_as_it() {
+    // three are called Details: the model presses one instead of picking it
+    let press = json!({"actions": [["click", "Details", operator::code(4)]]});
+    let steps = json!([{"do": "click", "name": "Details"}, {"do": "check", "name": "Email summaries", "after": {"checked": true}}]);
+    let mut page = Page::default();
+    let (r, _) = run(&mut page, steps.clone(), vec![press]);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    assert_eq!((p.place.unwrap().itself, page.acts.len()), (true, 0));
+    // the yes was to the step, so it's checked, and not found and pressed again
+    let (r, shown) = run_with(&mut page, steps, vec![json!({"skip": "it opened"})], Some(*p));
+    assert!(matches!(r.end, End::Done { .. }), "{:?}", r.end);
+    assert_eq!(page.acts, ["details 1043 row", "weekly"]);
+    assert!(shown.len() == 1 && shown[0].contains("never do it again"), "{shown:?}");
+
+    // with no yes in between: straight to its check, with no second question, and not turned off again
+    let mut page = Page { twice: true, ..Default::default() };
+    let press = json!({"actions": [["click", "Email summaries", operator::code(1)]]});
+    let steps = json!([{"do": "check", "name": "Email summaries", "after": {"checked": true}}]);
+    let (r, shown) = run(&mut page, steps, vec![press]);
+    assert!(matches!(r.end, End::Done { .. }), "{:?} {shown:?}", r.end);
+    assert_eq!((page.acts, shown.len()), (vec!["weekly".to_string()], 1));
+}
+
+#[test]
+fn what_the_model_pressed_for_a_described_step_isnt_pressed_again() {
+    let save = || json!(["click", "Save changes", operator::code(6)]);
+    let steps = json!([{"do": "click", "about": "save it", "after": {"sees": "Saved"}}]);
+    // it may have been something to do first, so the model says; its pick is then only checked
+    let mut page = Page::default();
+    let pick = json!({"pick": ["Save changes", operator::code(6)]});
+    let (r, shown) = run(&mut page, steps.clone(), vec![json!({"actions": [save(), save()]}), pick]);
+    assert!(matches!(r.end, End::Done { .. }), "{:?} {shown:?}", r.end);
+    assert!(shown[1].contains("Done already for this step: click \"Save changes\""), "{shown:?}");
+    assert_eq!((page.acts, shown.len()), (vec!["save".to_string()], 2));
+
+    // nor by the same action, however often it's asked for
+    let mut page = Page::default();
+    let press = json!({"actions": [save()]});
+    let (r, _) = run(&mut page, steps.clone(), vec![press.clone(), press.clone(), press]);
+    assert!(stuck(&r).contains("was done already"), "{:?}", r.end);
+    assert_eq!(page.acts, ["save"]);
+
+    // closing what's in the way isn't the step
+    let mut page = Page { popup: true, ..Default::default() };
+    let close = json!({"actions": [["click", "Not now", operator::code(0)]]});
+    let pick = json!({"pick": ["Save changes", operator::code(6)]});
+    let (r, shown) = run(&mut page, steps, vec![close, pick]);
+    assert!(matches!(r.end, End::Done { .. }), "{:?} {shown:?}", r.end);
+    assert_eq!(page.acts, ["not now", "save"]);
+}
+
+#[test]
+fn a_yes_to_what_may_have_been_the_step_isnt_asked_twice() {
+    let mut page = Page::default();
+    let steps = json!([{"do": "click", "about": "remove the account"}, {"do": "check", "name": "Email summaries", "after": {"checked": true}}]);
+    let press = json!({"actions": [["click", "Delete account", operator::code(7)]]});
+    let (r, _) = run(&mut page, steps.clone(), vec![press]);
+    let End::NeedsApproval(p) = r.end else { panic!("{:?}", r.end) };
+    let pick = json!({"pick": ["Delete account", operator::code(7)]});
+    let (r, shown) = run_with(&mut page, steps, vec![pick, json!({"skip": "it's gone"})], Some(*p));
+    assert!(matches!(r.end, End::Done { .. }), "{:?} {shown:?}", r.end);
+    assert_eq!(page.acts, ["delete", "weekly"]);
 }
 
 #[test]
