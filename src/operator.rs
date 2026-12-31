@@ -9,14 +9,16 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
 
 use crate::cli::{clip, summary};
 use crate::gate::{self, Action, Allow, Done, Pending, Target, Verdict};
+use crate::kept::{Kept, View};
 use crate::login::Login;
 use crate::outline::{self, Line};
 use crate::script::{self, Place, Pressed, Ran, Script};
@@ -68,6 +70,11 @@ pub trait Desk {
     /// Stops here when the job was cancelled.
     fn check(&self) -> anyhow::Result<()>;
     fn progress(&self, doing: &str);
+    /// Whether this machine keeps the steps (`kept`).
+    fn keeps(&self) -> bool {
+        false
+    }
+    fn keep(&mut self, _all: Vec<Kept>) {}
 }
 
 /// What was asked, kept while it's paused.
@@ -118,8 +125,9 @@ pub(crate) struct Seen {
     pub lines: Vec<Line>,
     /// `lines` as the model reads them: each ref a `code`.
     pub coded: Vec<Line>,
-    pub targets: Vec<Target>,
+    pub targets: Arc<Vec<Target>>,
     snapshot: String,
+    title: String,
     head: String,
     /// agent-desktop read all of it, so what isn't here isn't in the window.
     pub whole: bool,
@@ -213,7 +221,8 @@ fn read_window(desk: &mut dyn Desk, goal: &Goal, more: &[&str]) -> anyhow::Resul
     Ok(Ok(Seen {
         coded: coded(&lines),
         lines,
-        targets: gate::targets(d),
+        targets: Arc::new(gate::targets(d)),
+        title: d["window"]["title"].as_str().unwrap_or_default().to_string(),
         snapshot: d["snapshot_id"].as_str().unwrap_or_default().to_string(),
         head: outline::title(d),
         at: Instant::now(),
@@ -239,6 +248,10 @@ fn no_page(goal: &Goal) -> String {
 }
 
 impl Seen {
+    pub(crate) fn view(&self) -> View {
+        View::Read { window: self.title.clone(), targets: self.targets.clone() }
+    }
+
     /// Where the element on line `i` is among the targets.
     pub(crate) fn target(&self, i: usize) -> Option<usize> {
         let at = self.lines[i].at.as_ref()?;
@@ -337,6 +350,31 @@ pub(crate) struct Loop<'a> {
     pub goal: &'a Goal,
     /// Every action done, those before a pause too.
     pub done: Vec<Done>,
+    pub keeps: Keeps,
+}
+
+/// The steps so far, while they're kept.
+#[derive(Default)]
+pub(crate) struct Keeps {
+    pub on: bool,
+    /// What the next one is for, who picks it, and in what window.
+    pub now: Kept,
+    pub all: Vec<Kept>,
+}
+
+impl Keeps {
+    /// A decision that isn't an action, or an action that wasn't done.
+    pub fn add(&mut self, verb: &str, pick: Option<&Target>, result: &'static str) {
+        if self.on {
+            let (verb, pick) = (verb.to_string(), pick.map(|t| t.ref_id.clone()));
+            self.all.push(Kept { verb, pick, result, at: Some(SystemTime::now()), ..self.now.clone() });
+        }
+    }
+
+    /// What a check said of the `n`th action done.
+    pub fn mark(&mut self, n: usize, result: &'static str) {
+        self.all.iter_mut().filter(|k| k.done == Some(n)).for_each(|k| k.result = result);
+    }
 }
 
 impl Loop<'_> {
@@ -354,6 +392,32 @@ impl Loop<'_> {
     }
 
     fn act_in(&mut self, a: &Action, seen: &Seen, fresh: bool) -> anyhow::Result<Did> {
+        let before = self.done.len();
+        let did = self.act_on(a, seen, fresh);
+        if self.keeps.on {
+            let result = match &did {
+                Ok(Did::Not(_)) => "refused",
+                Ok(Did::Pause(_)) => "asked",
+                Ok(Did::Unshown(_)) => "stopped",
+                // done, or cut off somewhere: nothing has checked it
+                Ok(Did::Ok | Did::Maybe(_)) | Err(_) => "unknown",
+            };
+            let line = seen.coded.iter().position(|l| l.at.as_deref() == Some(&a.at));
+            let picked = line.and_then(|l| seen.target(l)).map(|t| &seen.targets[t]);
+            self.keeps.now.view = seen.view();
+            self.kept(a, picked, result, (self.done.len() > before).then_some(before));
+        }
+        did
+    }
+
+    fn kept(&mut self, a: &Action, picked: Option<&Target>, result: &'static str, done: Option<usize>) {
+        self.keeps.add(&a.verb, picked, result);
+        if let Some(k) = self.keeps.all.last_mut().filter(|_| self.keeps.on) {
+            (k.typed, k.done) = (a.text.iter().cloned().collect(), done);
+        }
+    }
+
+    fn act_on(&mut self, a: &Action, seen: &Seen, fresh: bool) -> anyhow::Result<Did> {
         let line = seen.coded.iter().position(|l| l.at.as_deref() == Some(&a.at));
         let Some((line, i)) = line.and_then(|l| Some((l, seen.target(l)?))) else {
             return Ok(Did::Not(format!("{} isn't on the latest screen", clip(&a.at, 40))));
@@ -469,8 +533,16 @@ pub fn run(
     yes: Option<Pending>,
 ) -> anyhow::Result<Report> {
     let done = yes.as_ref().map(|p| p.done.clone()).unwrap_or_default();
-    let mut lp = Loop { desk, goal, done };
+    let on = desk.keeps();
+    let mut lp = Loop { desk, goal, done, keeps: Keeps { on, ..Default::default() } };
     let ended = work(&mut lp, mind, goal, until, yes);
+    if on {
+        if let Ok(Report { end: End::Stuck(_) | End::Limit(_), .. }) = &ended {
+            lp.keeps.add("stop", None, "stopped");
+        }
+        let all = std::mem::take(&mut lp.keeps.all);
+        lp.desk.keep(all);
+    }
     let changed: Vec<String> = lp.done.iter().filter_map(Done::changed).collect();
     match ended {
         Ok(r) => Ok(Report { changed, ..r }),
@@ -512,7 +584,14 @@ fn work(
             let did = if p.action.verb == "click" { "pressed" } else { "done" };
             format!("{} may have been {did}: check the window before asking again", said(&p.action, &t))
         };
-        let ran = lp.run(&p.action, &t, &seen).map_err(|e| match e.is::<pointman_extension::Cancelled>() {
+        let from = lp.done.len();
+        let ran = lp.run(&p.action, &t, &seen);
+        let step = p.place.filter(|p| p.itself).map(|p| p.step);
+        let want = step.map_or(goal.goal.clone(), |i| goal.steps[i].want());
+        let step = step.map(|i| i + 1);
+        lp.keeps.now = Kept { want: Some(want), step, by: "person", view: seen.view(), ..Default::default() };
+        lp.kept(&p.action, Some(&t), "unknown", (lp.done.len() > from).then_some(from));
+        let ran = ran.map_err(|e| match e.is::<pointman_extension::Cancelled>() {
             true => e,
             false => e.context(maybe()),
         });
@@ -525,7 +604,7 @@ fn work(
             }
         }
         if place.itself {
-            pressed = lp.done.last().map(|d| Pressed { target: d.target.clone(), was: d.was.clone() });
+            pressed = Pressed::nth(&lp.done, lp.done.len().wrapping_sub(1));
         }
         let mut step = Step { act_ms: at.elapsed().as_millis(), ..Default::default() };
         step.did.push(said(&p.action, &t));
@@ -568,6 +647,9 @@ fn work(
         let at = Instant::now();
         let reply = mind.next(&format!("{note}{}", shown(&seen, max)))?;
         replies += 1;
+        let ms = Some(at.elapsed().as_millis() as u64);
+        let want = Some(goal.goal.clone());
+        lp.keeps.now = Kept { want, by: MODEL, ms, view: seen.view(), ..Default::default() };
         let mut step = Step { think_ms: at.elapsed().as_millis(), ..Default::default() };
         note.clear();
         max = SHOWN;
@@ -583,6 +665,8 @@ fn work(
                 .map(|l| format!("{}{}", l.words(clip), l.state))
                 .collect();
             let summary = clip(reply["summary"].as_str().unwrap_or("done"), 300);
+            // the model says so, which no code has checked
+            lp.keeps.add("done", None, "unknown");
             steps.push(step);
             return end(End::Done { summary, proof }, steps);
         }
@@ -594,6 +678,7 @@ fn work(
             Ok(l) => l,
             Err(e) => {
                 note = format!("Your last reply wasn't usable: {e}.\n");
+                lp.keeps.add("reply", None, "refused");
                 Vec::new()
             }
         };

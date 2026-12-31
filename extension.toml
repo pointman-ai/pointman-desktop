@@ -6,7 +6,7 @@
 [extension]
 id = "desktop"
 name = "Desktop"
-version = "0.1.14"
+version = "0.1.15"
 publisher = "aurelio"
 summary = "Agents operate this machine's apps with agent-desktop: read a window's accessibility tree, then click, type and press."
 node = ">=0.5.0"
@@ -49,6 +49,12 @@ type = "boolean"
 title = "Show each agent's cursor"
 default = true
 description = "On macOS, draw each agent's own cursor, labelled with its name, where it acts, so whoever watches this screen sees it."
+
+[settings.properties.keep_steps]
+type = "boolean"
+title = "Keep steps for training"
+default = false
+description = "Write down each step agents take in this machine's apps, with the names of what was on screen, to train a decision model later. The files stay on this machine, 1 GB at most. Password fields and typed texts are left out."
 
 [[commands]]
 kind = "desktop.run"

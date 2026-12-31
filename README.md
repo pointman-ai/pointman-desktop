@@ -115,6 +115,27 @@ it requires). The node's own `AGENT_DESKTOP_*` variables never reach it.
 |---|---|---|
 | `headed` | false | "Physical input". On, it lets agents ask for physical input, which moves the pointer and types into the focused window. Each machine's person turns it on. Off: only accessibility actions, which leave the pointer and focus alone |
 | `cursor` | true | On macOS, draws each agent's own cursor, with its name, where it acts |
+| `keep_steps` | false | "Keep steps for training". On, each step is written down on this machine (below) |
+
+## Kept steps
+
+With `keep_steps` on, each step agents take here is a line of JSON in `<state>/steps/<day>.jsonl` (UTC; the folder is 0700, the
+files 0600). They're for training a decision model later, and nothing sends them anywhere. The folder holds 1 GB at most: the
+oldest day goes first. A thread of its own writes them, so no step waits for it, and one that can't be written is dropped.
+
+| Field | |
+|---|---|
+| `v`, `id`, `run`, `at` | The format (1), this step, the call it began with (the same after a yes), when |
+| `os`, `agent`, `app`, `window` | Where, and for whom |
+| `want` | A step: `check: Email summaries`. A goal without steps: the goal. An agent's own action: its `doing`, or null |
+| `options` | The controls there were: `id`, `role`, `name`, `in`, `value`, `state`. After a `find`, only what it found. Null when that look isn't known |
+| `pick`, `verb` | The control's `id` in `options`, null when it was none of them, and what was done with it. A goal without steps also has `done`, `stop` and `reply` (one that couldn't be used) |
+| `by`, `ms`, `sure` | `code`, the model's name, `agent`, or `person` (a yes); how long picking took. `sure` is for a decision model's own lines |
+| `step`, `unclear` | Which of the call's steps, and why code couldn't settle it: `described`, `several`, `not_there`, `not_done`, `not_confirmed` |
+| `result` | `worked`: a check in code, or agent-desktop's own, said so. `failed`: a check said it didn't. `unknown`: done, and nothing checked it. `already`: it was so. `refused`: not done. `asked`: stopped for a yes. `skipped`: the model said it wasn't needed. `stopped`: the goal ended there |
+
+A typed text or a pressed key isn't a field of its own, but a goal can say one. What's in a password field, or was typed into one, and a saved login's hidden values are
+blanked everywhere, also where a page shows them again. Everything else a window shows is kept: treat the files as private.
 
 ## Health
 

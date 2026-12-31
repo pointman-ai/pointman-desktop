@@ -8,11 +8,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use desktop::cli::{self, Call};
+use desktop::kept::{self, Keeper, Kept, View};
 use desktop::login::{self, Login};
 use desktop::looks::{self, Looks, Now};
 use desktop::operator::{self, Claude, End, Goal, Mind};
@@ -78,6 +79,8 @@ struct Paused {
     /// Without its login, which is read from the vault again.
     goal: Goal,
     login: Option<String>,
+    /// The call it began with, for the steps that are kept.
+    run: String,
     pending: gate::Pending,
 }
 
@@ -89,9 +92,23 @@ struct Ext {
     looks: Mutex<Looks>,
     paused: Mutex<HashMap<String, Paused>>,
     health: Mutex<Option<(Instant, Result<Value, String>)>>,
+    keeper: OnceLock<Keeper>,
 }
 
 impl Ext {
+    /// Whether this machine's person has steps kept.
+    fn keeps(&self) -> bool {
+        self.setting("keep_steps", false)
+    }
+
+    fn keep(&self, run: kept::Run) {
+        let start = || {
+            let h = self.h.clone();
+            Keeper::start(self.state().join("steps"), kept::MOST, move |why| h.log(why))
+        };
+        self.keeper.get_or_init(start).keep(run);
+    }
+
     fn state(&self) -> PathBuf {
         let s = self.h.state_dir();
         if s.is_absolute() {
@@ -275,6 +292,7 @@ fn asked(x: &Ext, job: &Job) -> anyhow::Result<Asked> {
     let agent = cli::agent_id(job.params["agent"].as_str());
     let mut looks = lock(&x.looks);
     looks.open(&x.h.machine(), x.state().join("last-look"));
+    looks.whole = x.keeps();
     let args = looks.full(&agent, &args);
     drop(looks);
     let label = cli::label(&agent, job.params["doing"].as_str());
@@ -415,11 +433,73 @@ fn call_and_post(x: &Ext, job: &Job, asked: &Asked) -> anyhow::Result<(Value, Op
     Ok((env, shot))
 }
 
+/// The actions `asked` is, each with the look its ref came from, to keep: none when it only reads, or steps aren't kept.
+fn acts(x: &Ext, job: &Job, asked: &Asked) -> Vec<Kept> {
+    if !x.keeps() {
+        return Vec::new();
+    }
+    let looks = lock(&x.looks);
+    let of = |command: &str, at: Option<&str>, typed: Vec<&str>| Kept {
+        want: job.params["doing"].as_str().map(String::from),
+        by: "agent",
+        agent: asked.agent.clone(),
+        verb: if command == "set-value" { "set" } else { command }.into(),
+        pick: at.map(String::from),
+        typed: typed.into_iter().map(String::from).collect(),
+        at: Some(SystemTime::now()),
+        view: looks.raw(&asked.agent, &asked.args, at).map_or(View::Unknown, View::Raw),
+        ..Default::default()
+    };
+    let mut words = asked.args.iter().skip_while(|a| a.starts_with("--"));
+    let Some(command) = words.next().filter(|c| looks::ACTS.contains(&c.as_str())) else { return Vec::new() };
+    if command == "batch" {
+        let all: Value = words.find_map(|a| serde_json::from_str(a).ok()).unwrap_or_default();
+        // all of them, so each is beside its own result
+        let one = |s: &Value| {
+            let a = &s["args"];
+            let typed = ["value", "text"].iter().filter_map(|k| a[*k].as_str()).collect();
+            of(s["command"].as_str().unwrap_or_default(), a["ref_id"].as_str(), typed)
+        };
+        return all.as_array().into_iter().flatten().map(one).collect();
+    }
+    let refs = looks::refs(&asked.args);
+    let at = refs.first().map(String::as_str);
+    // its other words, each a text there may be: which are flags doesn't matter
+    let typed: Vec<&str> = words.map(String::as_str).filter(|a| Some(*a) != at).collect();
+    vec![of(command, at, typed)]
+}
+
+/// Keeps them, with what `env` says came of each: None when the call failed, so nobody knows.
+fn keep_acts(x: &Ext, job: &Job, asked: &Asked, mut all: Vec<Kept>, env: Option<&Value>) {
+    if all.is_empty() {
+        return;
+    }
+    let result = |env: &Value| match env["data"]["disposition"]["delivery"].as_str() {
+        Some("delivered_verified") if env["ok"] == true => "worked",
+        _ if env["ok"] != true && env["error"]["disposition"]["delivery"] == "not_delivered" => "refused",
+        _ => "unknown",
+    };
+    let batch = env.and_then(|e| e["data"]["results"].as_array());
+    if let Some(each) = batch {
+        // it stops at an error: what comes after wasn't done
+        all.truncate(each.len());
+        all.iter_mut().zip(each).for_each(|(k, env)| k.result = result(env));
+    } else {
+        all.iter_mut().for_each(|k| k.result = env.map_or("unknown", result));
+    }
+    all.retain(|k| looks::ACTS.contains(&k.verb.as_str()) || k.verb == "set");
+    let secrets = asked.login.as_ref().map(Login::secrets).unwrap_or_default();
+    x.keep(kept::Run { id: job.id.clone(), run: job.id.clone(), all, secrets, ..Default::default() });
+}
+
 /// desktop.run: one agent-desktop command, its envelope back, a screenshot or a file it wrote posted.
 fn run(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let asked = asked(x, job)?;
+    let acts = acts(x, job, &asked);
     lock(&x.looks).acting(&asked.agent, &asked.args);
-    let (mut answer, shot) = call_and_post(x, job, &asked)?;
+    let ran = call_and_post(x, job, &asked);
+    keep_acts(x, job, &asked, acts, ran.as_ref().ok().map(|(env, _)| env));
+    let (mut answer, shot) = ran?;
     // a ref from here may be used in a step
     lock(&x.looks).keep(&asked.agent, &asked.args, &answer["data"], true);
     let text = cli::summary(&answer);
@@ -447,13 +527,19 @@ fn step(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let mut asked = asked(x, job)?;
     asked.login = job.params["login"].as_str().map(|l| saved(x, l)).transpose()?;
     let env = match newest_refs(x, job, &mut asked)? {
-        Some(refused) => refused,
+        Some(refused) => {
+            keep_acts(x, job, &asked, acts(x, job, &asked), Some(&refused));
+            refused
+        }
         None => {
+            let acts = acts(x, job, &asked);
             lock(&x.looks).acting(&asked.agent, &asked.args);
-            match step_fill(x, job, &asked)? {
-                Some(filled) => filled,
-                None => call_and_post(x, job, &asked)?.0,
-            }
+            let ran = match step_fill(x, job, &asked) {
+                Ok(None) => call_and_post(x, job, &asked).map(|(env, _)| env),
+                filled => filled.map(Option::unwrap_or_default),
+            };
+            keep_acts(x, job, &asked, acts, ran.as_ref().ok());
+            ran?
         }
     };
     let mut text = outline::answer(&env, max);
@@ -574,6 +660,8 @@ struct Hands<'a> {
     x: &'a Ext,
     job: &'a Job,
     asked: Asked,
+    app: String,
+    run: String,
 }
 
 impl operator::Desk for Hands<'_> {
@@ -591,6 +679,16 @@ impl operator::Desk for Hands<'_> {
 
     fn progress(&self, doing: &str) {
         self.job.progress(None, doing);
+    }
+
+    fn keeps(&self) -> bool {
+        self.x.keeps()
+    }
+
+    fn keep(&mut self, mut all: Vec<Kept>) {
+        all.iter_mut().for_each(|k| k.agent = self.asked.agent.clone());
+        let secrets = self.asked.login.as_ref().map(Login::secrets).unwrap_or_default();
+        self.x.keep(kept::Run { id: self.job.id.clone(), run: self.run.clone(), app: self.app.clone(), all, secrets });
     }
 }
 
@@ -666,7 +764,8 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
     let label = cli::label(&agent, Some(&goal));
     let asked =
         Asked { args: Vec::new(), headed: false, agent: agent.clone(), label, timeout: QUICK, login: login.clone() };
-    let mut hands = Hands { x, job, asked };
+    let run = paused.as_ref().map_or(job.id.clone(), |w| w.run.clone());
+    let mut hands = Hands { x, job, asked, app: app.clone(), run: run.clone() };
     let (goal, yes) = match paused {
         Some(w) => (Goal { max_steps, login, ..w.goal }, Some(w.pending)),
         None => {
@@ -730,7 +829,7 @@ fn operate(x: &Ext, job: &Job) -> anyhow::Result<Value> {
             }
             let login = goal.login.as_ref().map(|l| l.label.clone());
             let goal = Goal { login: None, ..goal };
-            all.insert(id, Paused { at: Instant::now(), agent, goal, login, pending: *pending });
+            all.insert(id, Paused { at: Instant::now(), agent, goal, login, run, pending: *pending });
             text
         }
     };
@@ -961,6 +1060,7 @@ fn main() -> anyhow::Result<()> {
         looks: Mutex::new(Looks::default()),
         paused: Mutex::default(),
         health: Mutex::new(None),
+        keeper: OnceLock::new(),
     });
 
     // the pinned CLI is fetched as soon as the extension starts, so the first call doesn't wait for it

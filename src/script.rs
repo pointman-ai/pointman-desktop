@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::cli::clip;
 use crate::gate::{self, Action, Done, Target};
+use crate::kept::Kept;
 use crate::operator::{self, Did, End, Loop, Mind, Seen, LOOKS, SETTLE};
 use crate::outline::{self, Line};
 
@@ -22,7 +23,7 @@ const SHOWS: Duration = Duration::from_secs(3);
 /// Replies the model gets to settle one step.
 const HELPS: usize = 3;
 /// What can be turned on or off.
-const SWITCHES: [&str; 3] = ["checkbox", "switch", "radiobutton"];
+pub(crate) const SWITCHES: [&str; 3] = ["checkbox", "switch", "radiobutton"];
 /// What shows or holds others: pressed only when the step gives this role.
 #[rustfmt::skip]
 const HOLDERS: [&str; 18] = [
@@ -157,6 +158,13 @@ impl Step {
         format!("{} {what}{within}", self.verb)
     }
 
+    /// The same as a decision model is asked it: `click: turn on email summaries`.
+    pub(crate) fn want(&self) -> String {
+        let what = self.about.as_ref().or(self.name.as_ref()).or(self.role.as_ref()).cloned().unwrap_or_default();
+        let within = self.within.as_ref().map(|w| format!(" (in {w})")).unwrap_or_default();
+        format!("{}: {what}{within}", self.verb)
+    }
+
     fn json(&self) -> Value {
         let mut v = json!({"do": self.verb});
         let some = [("name", &self.name), ("role", &self.role), ("in", &self.within), ("about", &self.about)];
@@ -214,7 +222,7 @@ fn only(v: &Value, keys: &[&str]) -> anyhow::Result<()> {
 }
 
 /// What tells `t` from others like it: the names of what it's inside, without the window's title, then its row's words.
-fn holders(t: &Target) -> Vec<String> {
+pub(crate) fn holders(t: &Target) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     let near = t.near.iter().filter(|_| !t.page);
     for w in t.within.iter().skip(usize::from(t.titled)).chain(near) {
@@ -257,6 +265,14 @@ enum Now {
 pub(crate) struct Pressed {
     pub target: Target,
     pub was: Vec<Line>,
+    /// Where it is among the actions done.
+    n: usize,
+}
+
+impl Pressed {
+    pub fn nth(done: &[Done], n: usize) -> Option<Pressed> {
+        done.get(n).map(|d| Pressed { target: d.target.clone(), was: d.was.clone(), n })
+    }
 }
 
 /// What the model said about one step.
@@ -299,6 +315,9 @@ impl Script<'_, '_> {
             };
             let mut rec = operator::Step { script: Some(i + 1), by: "code", ..Default::default() };
             let mut helps = 0;
+            self.lp.keeps.now = Kept { want: Some(step.want()), step: Some(i + 1), ..Default::default() };
+            // why code couldn't settle it: the first reason
+            let mut unclear = None;
             let ended = loop {
                 self.lp.desk.check()?;
                 if Instant::now() >= self.until {
@@ -307,18 +326,34 @@ impl Script<'_, '_> {
                 }
                 now = match now {
                     Now::Next => break None,
-                    Now::Find => match self.find(step, seen, &mut rec)? {
-                        Ok(Fit::One(line)) => Now::Do(line),
-                        Ok(Fit::Several(lines)) => Now::Help(self.unclear(step, seen, &lines), None),
-                        Ok(Fit::None(why)) => Now::Help(why, None),
-                        Err(why) => break Some(End::Stuck(format!("{why}. {}", self.story(i, None)))),
-                    },
+                    Now::Find => {
+                        (self.lp.keeps.now.by, self.lp.keeps.now.ms) = ("code", Some(0));
+                        let found = self.find(step, seen, &mut rec)?;
+                        self.lp.keeps.now.view = seen.view();
+                        match found {
+                            Ok(Fit::One(line)) => Now::Do(line),
+                            Ok(Fit::Several(lines)) => {
+                                unclear.get_or_insert(if step.about.is_some() { "described" } else { "several" });
+                                Now::Help(self.unclear(step, seen, &lines), None)
+                            }
+                            Ok(Fit::None(why)) => {
+                                unclear.get_or_insert("not_there");
+                                Now::Help(why, None)
+                            }
+                            Err(why) => break Some(End::Stuck(format!("{why}. {}", self.story(i, None)))),
+                        }
+                    }
                     // the model pressed it before, as something to do first: it was the step
                     Now::Do(line) if self.before(step, from, seen, line).is_some() => {
                         Now::Check(self.before(step, from, seen, line))
                     }
                     Now::Do(line) => match self.act(step, line, seen, &mut rec)? {
-                        Ok(next) => next,
+                        Ok(next) => {
+                            if matches!(next, Now::Help(..)) {
+                                unclear.get_or_insert("not_done");
+                            }
+                            next
+                        }
                         Err(End::NeedsApproval(mut p)) => {
                             p.place = Some(Place { step: i, itself: true, from });
                             break Some(End::NeedsApproval(p));
@@ -329,6 +364,15 @@ impl Script<'_, '_> {
                         let at = Instant::now();
                         let checked = self.check(step, pressed.as_ref(), seen)?;
                         rec.look_ms += at.elapsed().as_millis();
+                        if let (Some(p), Ok(so)) = (&pressed, &checked) {
+                            let result = match so {
+                                So::Yes => "worked",
+                                // so before too, not said what to look for, or no time to see it
+                                So::Not(_) if step.shows() && Instant::now() < self.until => "failed",
+                                So::Before | So::Not(_) => "unknown",
+                            };
+                            self.lp.keeps.mark(p.n, result);
+                        }
                         match checked {
                             Err(why) => break Some(End::Stuck(why)),
                             Ok(So::Yes) => {
@@ -339,7 +383,10 @@ impl Script<'_, '_> {
                                 self.shown = None;
                                 Now::Next
                             }
-                            Ok(So::Not(why)) => Now::Help(why, pressed),
+                            Ok(So::Not(why)) => {
+                                unclear.get_or_insert("not_confirmed");
+                                Now::Help(why, pressed)
+                            }
                         }
                     }
                     Now::Help(why, pressed) => {
@@ -348,12 +395,16 @@ impl Script<'_, '_> {
                             break Some(End::Stuck(self.story(i, Some(&why))));
                         }
                         rec.by = "model";
+                        self.lp.keeps.now.unclear = unclear;
                         match self.help(i, from, &why, pressed.as_ref(), seen, &mut rec)? {
                             Said::Pick(line) => Now::Do(line),
                             // what was done first may have brought about what the step says comes after it
                             Said::Did if pressed.is_some() => Now::Check(pressed),
                             Said::Did => Now::Find,
                             Said::Skip => {
+                                self.lp.keeps.add(&step.verb, None, "skipped");
+                                // only the model says it worked after all
+                                pressed.iter().for_each(|p| self.lp.keeps.mark(p.n, "unknown"));
                                 self.shown = None;
                                 Now::Next
                             }
@@ -470,10 +521,14 @@ impl Script<'_, '_> {
                     return Ok(Ok(Now::Help("a radio button is turned off by turning on another one".into(), None)));
                 }
                 match t.is_on() {
-                    Some(on) if on == (s.verb == "check") => return Ok(Ok(Now::Check(None))),
+                    Some(on) if on == (s.verb == "check") => {
+                        self.lp.keeps.add(&s.verb, Some(t), "already");
+                        return Ok(Ok(Now::Check(None)));
+                    }
                     Some(_) => "click",
                     None => {
                         let why = format!("{} {:?} doesn't say whether it's on, so it wasn't pressed", t.role, t.name);
+                        self.lp.keeps.add(&s.verb, Some(t), "refused");
                         return Ok(Ok(Now::Help(why, None)));
                     }
                 }
@@ -503,14 +558,15 @@ impl Script<'_, '_> {
     }
 
     fn pressed(&self) -> Option<Pressed> {
-        self.lp.done.last().map(|d| Pressed { target: d.target.clone(), was: d.was.clone() })
+        Pressed::nth(&self.lp.done, self.lp.done.len().wrapping_sub(1))
     }
 
     /// What was done as step `s` does it, since it began at `from`, on the control on `line`.
     fn before(&self, s: &Step, from: usize, seen: &Seen, line: usize) -> Option<Pressed> {
         let t = &seen.targets[seen.target(line)?];
         let same = |d: &&Done| s.is_done_by(&d.action.verb) && may_be(&d.target, t, seen);
-        self.lp.done[from..].iter().rev().find(same).map(|d| Pressed { target: d.target.clone(), was: d.was.clone() })
+        let n = (from..self.lp.done.len()).rev().find(|n| same(&&self.lp.done[*n]))?;
+        Pressed::nth(&self.lp.done, n)
     }
 
     /// Looks until what should be so is, or for as long as it gets. An error: the window can't be read any more.
@@ -634,6 +690,9 @@ impl Script<'_, '_> {
         let reply = self.mind.next(&shown)?;
         self.replies = self.replies.saturating_sub(1);
         rec.think_ms += at.elapsed().as_millis();
+        let keeps = &mut self.lp.keeps;
+        (keeps.now.by, keeps.now.ms, keeps.now.view) =
+            (operator::MODEL, Some(at.elapsed().as_millis() as u64), seen.view());
         if let Some(why) = reply["stuck"].as_str() {
             return Ok(Said::End(End::Stuck(clip(why, 300))));
         }
@@ -643,17 +702,23 @@ impl Script<'_, '_> {
         if let Some(p) = reply["pick"].as_array().filter(|_| !done) {
             let get = |i: usize| p.get(i).and_then(Value::as_str).unwrap_or_default();
             let Some(line) = seen.coded.iter().position(|l| l.at.as_deref() == Some(get(1))) else {
+                self.lp.keeps.add(&step.verb, None, "refused");
                 return Ok(Said::Not(format!("{} isn't on the screen", clip(get(1), 40))));
             };
             // the same check as for any action the model names: both have to be right
             if !seen.lines[line].is_called(get(0)) {
+                let picked = seen.target(line).map(|t| &seen.targets[t]);
+                self.lp.keeps.add(&step.verb, picked, "refused");
                 return Ok(Said::Not(format!("{} isn't called {}", get(1), clip(get(0), 80))));
             }
             return Ok(Said::Pick(line));
         }
         let list = match operator::actions(&reply) {
             Ok(l) if !l.is_empty() => l,
-            _ => return Ok(Said::Not("that reply wasn't one of those asked for".into())),
+            _ => {
+                self.lp.keeps.add(&step.verb, None, "refused");
+                return Ok(Said::Not("that reply wasn't one of those asked for".into()));
+            }
         };
         let at = Instant::now();
         let mut not = None;
@@ -667,6 +732,8 @@ impl Script<'_, '_> {
                 let its = |t: usize| pressed.is_some_and(|p| may_be(&p.target, &seen.targets[t], seen));
                 let repeats = step.is_done_by(&a.verb) && self.before(step, from, seen, line).is_some();
                 if repeats || seen.target(line).is_some_and(its) {
+                    let picked = seen.target(line).map(|t| &seen.targets[t]);
+                    self.lp.keeps.add(&a.verb, picked, "refused");
                     not = Some(format!("{} {:?} was done already, and isn't done again", a.verb, clip(&a.name, 60)));
                     break;
                 }

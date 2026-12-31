@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ const GONE: usize = 10;
 /// The elements whose value is what someone put in them, not which element it is.
 const INPUTS: [&str; 4] = ["textfield", "combobox", "slider", "incrementor"];
 /// The commands that change something, so are followed by a look.
-const ACTS: [&str; 24] = [
+pub const ACTS: [&str; 24] = [
     "click",
     "double-click",
     "triple-click",
@@ -64,6 +65,8 @@ pub struct Look {
     pub shown: bool,
     /// Something was done in its app since.
     old: bool,
+    /// What agent-desktop answered, while steps are kept.
+    raw: Option<Arc<str>>,
 }
 
 /// Where a ref from an earlier look is now.
@@ -85,6 +88,8 @@ pub struct Looks {
     last: u64,
     /// Keeps `last`: a name given before a restart, or by another copy of this, never names another look.
     file: Option<PathBuf>,
+    /// Steps are being kept: each look whole, for the one that acts on it.
+    pub whole: bool,
 }
 
 impl Looks {
@@ -145,6 +150,7 @@ impl Looks {
             lines: outline::lines(data),
             shown,
             old: false,
+            raw: self.whole.then(|| whole(args, data)),
         });
         if self.kept.len() > KEPT {
             self.kept.pop_front();
@@ -201,6 +207,14 @@ impl Looks {
         let app = flag(args, "--app");
         let last = || self.kept.iter().rev().find(|l| l.agent == agent && Some(l.app.as_str()) == app);
         self.kept.iter().rev().find(has).or_else(last).cloned()
+    }
+
+    /// The look the ref in `args` came from, else the agent's last at their `--app`, as agent-desktop answered it.
+    pub fn raw(&self, agent: &str, args: &[String], at: Option<&str>) -> Option<Arc<str>> {
+        let Some(at) = at else { return self.of(agent, args)?.raw };
+        // looks at parts of a window share its snapshot
+        let quoted = format!("\"{at}\"");
+        self.kept.iter().rev().filter_map(|l| l.raw.as_ref()).find(|r| r.contains(&quoted)).cloned()
     }
 
     /// What `agent` last saw of `window`, looking the same way.
@@ -288,6 +302,14 @@ fn is_ref(s: &str) -> bool {
         // a short one: two letters and a number
         None => id.is_char_boundary(2) && id[..2].chars().all(|c| c.is_ascii_lowercase()) && number(&id[2..]),
     }
+}
+
+/// `data` as text. A `find`'s doesn't say its app, but its `args` do.
+fn whole(args: &[String], data: &Value) -> Arc<str> {
+    let Some(app) = flag(args, "--app").filter(|_| data["app"].is_null()) else { return data.to_string().into() };
+    let mut data = data.clone();
+    data["app"] = app.into();
+    data.to_string().into()
 }
 
 /// Of a snapshot's args, those that say how it looks.
