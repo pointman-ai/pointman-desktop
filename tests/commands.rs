@@ -407,6 +407,40 @@ fn a_step_is_kept_only_where_its_person_said_so() {
 }
 
 #[test]
+fn an_app_or_a_key_isnt_blanked_in_the_next_lines() {
+    for (first, doing) in [
+        (json!(["launch", "TextEdit"]), "opening TextEdit"),
+        (json!(["press", "Back", "--app", "TextEdit"]), "going Back"),
+    ] {
+        let fake = Fake::new();
+        let node = node(&fake, json!({"keep_steps": true}));
+        for args in [first, json!(["snapshot", "--app", "TextEdit"]), json!(["click", "@s1:e1"])] {
+            node.run("desktop.step", json!({"args": args, "agent": "a", "doing": doing})).unwrap();
+        }
+        let last = &kept(&node, 2)[1];
+        assert_eq!((&last["app"], &last["want"]), (&json!("TextEdit"), &json!(doing)));
+        assert_eq!(last["options"][0]["name"], "Back");
+    }
+}
+
+#[test]
+fn a_text_typed_into_who_knows_what_is_blanked() {
+    let fake = Fake::new();
+    let node = node(&fake, json!({"keep_steps": true}));
+    let batch = r#"[{"command":"type","args":{"ref_id":"@s9:e2","text":"hunter4"}}]"#;
+    for args in [
+        json!(["set-value", "@s9:e1", "hunter2"]),
+        json!(["type", "@s9:e1", "--", "--hunter3"]),
+        json!(["batch", batch]),
+    ] {
+        let p = json!({"args": args, "agent": "a", "doing": "typing hunter2 --hunter3 hunter4"});
+        node.run("desktop.run", p).unwrap();
+    }
+    let all = kept(&node, 3);
+    assert_eq!(all[2]["want"], "typing *** *** ***");
+}
+
+#[test]
 fn a_file_that_cant_be_written_fails_no_step() {
     let fake = Fake::new();
     let node = node(&fake, json!({"keep_steps": true}));

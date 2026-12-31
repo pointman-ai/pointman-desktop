@@ -50,6 +50,23 @@ pub const ACTS: [&str; 24] = [
     "batch",
 ];
 
+/// The commands that write a text.
+pub const TYPES: [&str; 2] = ["type", "set-value"];
+/// Their flags that have a value.
+const VALUED: [&str; 11] = [
+    "--timeout-ms",
+    "--interval-ms",
+    "--only-on",
+    "--screenshot",
+    "--session",
+    "--agent-id",
+    "--trace",
+    "-w",
+    "--wait-for",
+    "--wait-for-gone",
+    "--wait-timeout",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub agent: String,
@@ -266,6 +283,22 @@ pub fn refs(args: &[String]) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// The text in the `words` after `type` or `set-value`, without its ref `at` and the flags.
+pub fn typed<'a>(words: &[&'a str], at: Option<&str>) -> Vec<&'a str> {
+    let (mut out, mut words) = (Vec::new(), words.iter().copied());
+    while let Some(w) = words.next() {
+        if w == "--" {
+            out.extend(words.by_ref());
+        } else if VALUED.contains(&w) {
+            words.next();
+        } else if !w.starts_with("--") {
+            out.push(w);
+        }
+    }
+    out.retain(|w| Some(*w) != at);
     out
 }
 
@@ -555,6 +588,14 @@ pub fn after(before: Option<&[Line]>, data: &Value, max: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_typed_text_is_told_from_flags() {
+        let of = |words: &[&'static str]| typed(words, Some("@s1:e2"));
+        assert_eq!(of(&["@s1:e2", "hunter2", "--wait-for", "button:Done", "--headed"]), ["hunter2"]);
+        assert_eq!(of(&["--timeout-ms", "50", "@s1:e2", "--", "--hunter2"]), ["--hunter2"]);
+        assert_eq!(of(&["@s1:e2", "--timeout-ms=50", "two words"]), ["two words"]);
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

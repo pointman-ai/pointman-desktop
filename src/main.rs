@@ -457,15 +457,17 @@ fn acts(x: &Ext, job: &Job, asked: &Asked) -> Vec<Kept> {
         // all of them, so each is beside its own result
         let one = |s: &Value| {
             let a = &s["args"];
-            let typed = ["value", "text"].iter().filter_map(|k| a[*k].as_str()).collect();
-            of(s["command"].as_str().unwrap_or_default(), a["ref_id"].as_str(), typed)
+            let command = s["command"].as_str().unwrap_or_default();
+            let keys = if looks::TYPES.contains(&command) { &["value", "text"][..] } else { &[] };
+            let typed = keys.iter().filter_map(|k| a[*k].as_str()).collect();
+            of(command, a["ref_id"].as_str(), typed)
         };
         return all.as_array().into_iter().flatten().map(one).collect();
     }
     let refs = looks::refs(&asked.args);
     let at = refs.first().map(String::as_str);
-    // its other words, each a text there may be: which are flags doesn't matter
-    let typed: Vec<&str> = words.map(String::as_str).filter(|a| Some(*a) != at).collect();
+    let words: Vec<&str> = words.map(String::as_str).collect();
+    let typed = if looks::TYPES.contains(&command.as_str()) { looks::typed(&words, at) } else { Vec::new() };
     vec![of(command, at, typed)]
 }
 

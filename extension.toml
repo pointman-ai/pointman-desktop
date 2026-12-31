@@ -54,7 +54,7 @@ description = "On macOS, draw each agent's own cursor, labelled with its name, w
 type = "boolean"
 title = "Keep steps for training"
 default = false
-description = "Write down each step agents take in this machine's apps, with the names of what was on screen, to train a decision model later. The files stay on this machine, 1 GB at most. Password fields and typed texts are left out."
+description = "Write down each step agents take in this machine's apps, with the names of what was on screen, to train a decision model later. The files stay on this machine, 1 GB at most. Password fields are left out. What's in other fields, as a message someone wrote, is kept."
 
 [[commands]]
 kind = "desktop.run"

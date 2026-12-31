@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::cli::clip;
 use crate::gate::{self, Target};
 use crate::operator::code;
+use crate::outline;
 use crate::script;
 
 /// The format of a line: a change to what a field means is a new number.
@@ -175,7 +176,10 @@ fn lines(run: Run, secrets: &mut BTreeSet<String>) -> String {
             k.typed.iter().for_each(|s| secret(s));
         }
         for t in targets.iter().flat_map(|t| t.iter()).filter(|t| private(t)) {
-            secret(&t.value);
+            // an empty one may show its own name
+            if !outline::same_words(&t.value, &t.name) {
+                secret(&t.value);
+            }
             if k.pick.as_ref() == Some(&t.ref_id) {
                 k.typed.iter().for_each(|s| secret(s));
             }
@@ -207,7 +211,9 @@ fn lines(run: Run, secrets: &mut BTreeSet<String>) -> String {
 
 fn private(t: &Target) -> bool {
     let name = t.name.to_lowercase();
-    t.secret() || (t.holds_text() && PRIVATE.iter().any(|p| name.contains(p)))
+    // a search for tokens isn't one
+    let named = PRIVATE.iter().any(|p| name.contains(p)) && !["search", "filter"].iter().any(|p| name.contains(p));
+    t.secret() || (t.holds_text() && named)
 }
 
 fn blanked(s: &str, secrets: &[&String]) -> String {
@@ -345,6 +351,24 @@ mod tests {
             assert_eq!((&line["app"], &line["options"][0]["name"]), (&json!("Shop"), &json!("PIN")));
             assert_eq!((&line["pick"], &line["want"]), (&json!(code(0)), &json!("typing ***")));
         }
+    }
+
+    #[test]
+    fn a_word_that_isnt_a_secret_stays_in_the_next_lines() {
+        let mut secrets = BTreeSet::new();
+        // an empty password field that says its name, and a search
+        let page = view(json!([{"role": "textfield", "name": "Password", "value": "Password", "ref_id": "@s:e1"},
+            {"role": "textfield", "name": "Search tokens", "value": "Settings", "ref_id": "@s:e2"}]));
+        let line = one(Kept { view: page, ..Default::default() }, &mut secrets);
+        assert_eq!(
+            (&line["options"][0]["name"], &line["options"][1]["value"]),
+            (&json!("Password"), &json!("Settings"))
+        );
+        let next = view(json!([{"role": "button", "name": "Settings", "ref_id": "@s:e1"},
+            {"role": "button", "name": "Forgot Password?", "ref_id": "@s:e2"}]));
+        let line = one(Kept { view: next, ..Default::default() }, &mut secrets);
+        let names = (&line["options"][0]["name"], &line["options"][1]["name"]);
+        assert_eq!(names, (&json!("Settings"), &json!("Forgot Password?")));
     }
 
     #[test]
